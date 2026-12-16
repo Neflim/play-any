@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <title>Play Any Menu</title>
+  <style>
+    :root {
+      --menu-bg: #23262e;
+      --menu-border: rgba(255, 255, 255, 0.14);
+      --menu-sep: rgba(255, 255, 255, 0.1);
+      --menu-text: #e6e8ec;
+      --menu-muted: #98a0ad;
+      --menu-hover-bg: #dcdde1;
+      --menu-hover-fg: #14161a;
+      --accent: #1ed760;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-drag: none;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--menu-bg);
+      color: var(--menu-text);
+      font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+      font-size: 13px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .tray-shell {
+      width: 100%;
+      min-height: 100%;
+      background: var(--menu-bg);
+      border: 1px solid var(--menu-border);
+      padding: 6px 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Compact Now Playing Header */
+    .now-strip {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 7px 14px 9px;
+      background: rgba(0, 0, 0, 0.18);
+      border-bottom: 1px solid var(--menu-sep);
+      margin-bottom: 4px;
+    }
+    .now-cover {
+      width: 30px;
+      height: 30px;
+      border-radius: 5px;
+      overflow: hidden;
+      flex-shrink: 0;
+      background: #14161b;
+      display: grid;
+      place-items: center;
+    }
+    .now-cover img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .now-meta {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .now-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #ffffff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .now-artist {
+      font-size: 11px;
+      color: var(--menu-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .now-ctrls {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .mini-btn {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      border: none;
+      background: transparent;
+      color: #e6e8ec;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      transition: background 0.12s, color 0.12s;
+    }
+    .mini-btn:hover {
+      background: rgba(255, 255, 255, 0.14);
+      color: #ffffff;
+    }
+    .mini-btn.play {
+      background: var(--accent);
+      color: #08140b;
+    }
+    .mini-btn.play:hover {
+      filter: brightness(1.08);
+    }
+    .mini-btn svg {
+      width: 14px;
+      height: 14px;
+      pointer-events: none;
+    }
+
+    /* Steam-style full-bleed menu rows */
+    .menu-item {
+      width: 100%;
+      height: 32px;
+      padding: 0 16px;
+      border: none;
+      background: transparent;
+      color: var(--menu-text);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 400;
+      text-align: left;
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      cursor: pointer;
+      transition: background 0.08s ease, color 0.08s ease;
+    }
+    .menu-item:hover {
+      background: var(--menu-hover-bg);
+      color: var(--menu-hover-fg);
+    }
+    .menu-item.track-item {
+      height: 34px;
+    }
+    .menu-item.playing .track-label {
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .menu-item.playing:hover .track-label {
+      color: #091c10;
+    }
+
+    .track-thumb {
+      width: 22px;
+      height: 22px;
+      border-radius: 3px;
+      overflow: hidden;
+      flex-shrink: 0;
+      background: #14161b;
+      display: grid;
+      place-items: center;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+    }
+    .track-thumb img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .track-thumb svg {
+      width: 12px;
+      height: 12px;
+      color: var(--menu-muted);
+    }
+
+    .track-label {
+      flex: 1;
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .menu-badge {
+      font-size: 9.5px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 3px;
+      background: rgba(255, 255, 255, 0.09);
+      color: var(--menu-muted);
+      flex-shrink: 0;
+    }
+    .menu-item:hover .menu-badge {
+      background: rgba(0, 0, 0, 0.14);
+      color: #1c1f24;
+    }
+
+    .menu-sep {
+      height: 1px;
+      background: var(--menu-sep);
+      margin: 5px 12px;
+    }
+  </style>
+</head>
+<body>
+  <div id="tray-shell" class="tray-shell"></div>
+
+  <script>
+    const core = window.__TAURI__?.core;
+    const events = window.__TAURI__?.event;
+
+    const SVG = {
+      play: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7.05 3.606l13.49 7.788a.7.7 0 0 1 0 1.212L7.05 20.394A.7.7 0 0 1 6 19.788V4.212a.7.7 0 0 1 1.05-.606z"/></svg>`,
+      pause: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M5.7 3a.7.7 0 0 0-.7.7v16.6a.7.7 0 0 0 .7.7h2.6a.7.7 0 0 0 .7-.7V3.7a.7.7 0 0 0-.7-.7H5.7zm10 0a.7.7 0 0 0-.7.7v16.6a.7.7 0 0 0 .7.7h2.6a.7.7 0 0 0 .7-.7V3.7a.7.7 0 0 0-.7-.7h-2.6z"/></svg>`,
+      prev: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6.3 3a.7.7 0 0 1 .7.7v6.805l11.95-6.899a.7.7 0 0 1 1.05.606v15.576a.7.7 0 0 1-1.05.606L7 13.495V20.3a.7.7 0 0 1-.7.7H4.7a.7.7 0 0 1-.7-.7V3.7a.7.7 0 0 1 .7-.7h1.6z"/></svg>`,
+      next: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M17.7 3a.7.7 0 0 0-.7.7v6.805L5.05 3.606A.7.7 0 0 0 4 4.212v15.576a.7.7 0 0 0 1.05.606L17 13.495V20.3a.7.7 0 0 0 .7.7h1.6a.7.7 0 0 0 .7-.7V3.7a.7.7 0 0 0-.7-.7h-1.6z"/></svg>`,
+      music: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>`,
+    };
+
+    const PALETTE_ACCENTS = {
+      emerald: "#1ed760",
+      crimson: "#fa2d48",
+      "oled-cyan": "#00e5ff",
+      "amber-vinyl": "#f59e0b",
+      "violet-neon": "#a855f7",
+      "rose-gold": "#f472b6",
+      "ocean-blue": "#38bdf8",
+      adaptive: "#1ed760",
+    };
+
+    function esc(s) {
+      return String(s || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function mediaUrl(base, rel) {
+      if (!rel) return null;
+      if (rel.startsWith("http")) return rel;
+      return `${base}${rel}`;
+    }
+
+    async function runAction(action, trackId = null) {
+      if (!core) return;
+      await core.invoke("tray_menu_action", { action, trackId });
+      if (action === "toggle" || action === "next" || action === "prev") {
+        setTimeout(loadMenu, 90);
+      }
+    }
+
+    function render(data) {
+      const shell = document.getElementById("tray-shell");
+      if (!data) return;
+
+      const accent = PALETTE_ACCENTS[data.ui_palette] || "#1ed760";
+      document.documentElement.style.setProperty("--accent", accent);
+
+      const cur = data.current_track;
+      const nowHtml = cur
+        ? `
+          <div class="now-strip">
+            <div class="now-cover">
+              ${cur.cover_url ? `<img src="${mediaUrl(data.media_base_url, cur.cover_url)}" alt="" />` : SVG.music}
+            </div>
+            <div class="now-meta">
+              <div class="now-title">${esc(cur.title)}</div>
+              <div class="now-artist">${esc(cur.artist)}</div>
+            </div>
+            <div class="now-ctrls">
+              <button class="mini-btn" data-act="prev" title="Anterior">${SVG.prev}</button>
+              <button class="mini-btn play" data-act="toggle" title="Reproducir / Pausar">${data.is_playing ? SVG.pause : SVG.play}</button>
+              <button class="mini-btn" data-act="next" title="Siguiente">${SVG.next}</button>
+            </div>
+          </div>
+        `
+        : "";
+
+      const tracksHtml = (data.recent_tracks || [])
+        .map((t) => {
+          const isCur = cur && cur.id === t.id;
+          const img = t.cover_url
+            ? `<img src="${mediaUrl(data.media_base_url, t.cover_url)}" alt="" />`
+            : SVG.music;
+          return `
+            <button class="menu-item track-item ${isCur ? "playing" : ""}" data-play-track="${esc(t.id)}" title="${esc(t.title)} — ${esc(t.artist)}">
+              <span class="track-thumb">${img}</span>
+              <span class="track-label">${esc(t.title)}</span>
+              <span class="menu-badge">${esc(t.codec)}</span>
+            </button>
+          `;
+        })
+        .join("");
+
+      shell.innerHTML = `
+        ${nowHtml}
+        ${tracksHtml}
+        ${tracksHtml ? `<div class="menu-sep"></div>` : ""}
+        <button class="menu-item" data-act="nav_home">Inicio</button>
+        <button class="menu-item" data-act="nav_songs">Biblioteca</button>
+        <button class="menu-item" data-act="nav_liked">Tus Me Gusta</button>
+        <button class="menu-item" data-act="nav_stats">Tu Resumen</button>
+        <div class="menu-sep"></div>
+        <button class="menu-item" data-act="open_vinyl">Modo Vinilo Retro</button>
+        <button class="menu-item" data-act="toggle_mini">Mini-reproductor</button>
+        <button class="menu-item" data-act="nav_settings">Configuración</button>
+        <div class="menu-sep"></div>
+        <button class="menu-item" data-act="quit">Salir de Play Any</button>
+      `;
+
+      shell.querySelectorAll("[data-act]").forEach((btn) => {
+        btn.addEventListener("click", () => runAction(btn.dataset.act));
+      });
+      shell.querySelectorAll("[data-play-track]").forEach((btn) => {
+        btn.addEventListener("click", () => runAction("play_track", btn.dataset.playTrack));
+      });
+    }
+
+    async function loadMenu() {
+      if (!core) return;
+      try {
+        const data = await core.invoke("get_tray_menu_data");
+        render(data);
+      } catch {}
+    }
+
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") runAction("hide");
+    });
+
+    if (events) {
+      events.listen("tray-menu-refresh", () => loadMenu());
+      events.listen("playback-tick", () => {});
+    }
+
+    loadMenu();
+  </script>
+</body>
+</html>

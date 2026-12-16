@@ -1489,6 +1489,29 @@ async function bindTauriEvents() {
     }
   });
 
+  // Commands triggered from the Steam-style Tray Menu or Windows Taskbar Jump List
+  await tauriEvent.listen("app-command", (ev) => {
+    const cmd = String(ev.payload || "");
+    if (cmd.startsWith("nav:")) {
+      const target = cmd.slice(4);
+      if (state.vinylMode) callbacks.toggleVinylMode(false);
+      if (state.fullscreenCanvas) callbacks.toggleCinema(false);
+      if (state.miniPlayer) callbacks.toggleMiniPlayer(false);
+      callbacks.navigateTo(target);
+    } else if (cmd === "open-vinyl") {
+      if (state.miniPlayer) callbacks.toggleMiniPlayer(false);
+      if (!getCurrentTrack() && state.library.tracks.length > 0) {
+        callbacks.playTrack(
+          state.library.tracks[0].id,
+          state.library.tracks.map((t) => t.id)
+        );
+      }
+      setTimeout(() => callbacks.toggleVinylMode(true), 120);
+    } else if (cmd === "toggle-mini") {
+      callbacks.toggleMiniPlayer(!state.miniPlayer);
+    }
+  });
+
   const dropOverlay = document.getElementById("drop-overlay");
   const dropSub = document.getElementById("drop-overlay-sub");
 

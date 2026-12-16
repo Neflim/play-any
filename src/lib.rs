@@ -3,6 +3,7 @@ pub mod canvas;
 pub mod config;
 pub mod discord_rpc;
 pub mod downloader;
+pub mod jump_list;
 pub mod library;
 pub mod media_keys;
 pub mod models;
@@ -22,7 +23,7 @@ use crate::library::{FolderWatcher, LibraryStore};
 use crate::media_keys::OsMediaControls;
 use crate::models::{
     CanvasTrimRequest, LibrarySnapshot, PlaybackStatus, Playlist, QuickDownloadRequest, RepeatMode,
-    UpdateCheckResult, VideoProbeInfo,
+    Track, UpdateCheckResult, VideoProbeInfo,
 };
 use http::{Response, StatusCode};
 use http_range::HttpRange;
@@ -35,9 +36,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, Size, State, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Size, State, WebviewUrl,
+    WebviewWindowBuilder, WindowEvent,
+};
 use tauri_plugin_dialog::DialogExt;
 
 #[derive(Debug, Default)]
@@ -243,8 +246,133 @@ impl AppState {
             0.0,
             track.duration_secs,
         );
+        self.refresh_jump_list();
 
         Ok(self.emit_playback())
+    }
+
+    fn recent_tracks_for_menus(&self) -> Vec<Track> {
+        let cfg = self.config.lock().clone();
+        let snap = self.library.lock().snapshot(&cfg, Self::media_base_url());
+        let mut played: Vec<Track> = snap
+            .tracks
+            .iter()
+            .filter(|t| t.last_played_unix.unwrap_or(0) > 0)
+            .cloned()
+            .collect();
+        played.sort_by_key(|t| std::cmp::Reverse(t.last_played_unix.unwrap_or(0)));
+
+        if played.len() < 5 {
+            for t in snap.tracks {
+                if !played.iter().any(|p| p.id == t.id) {
+                    played.push(t);
+                    if played.len() >= 5 {
+                        break;
+                    }
+                }
+            }
+        }
+        played.truncate(5);
+        played
+    }
+
+    fn refresh_jump_list(&self) {
+        let recent = self.recent_tracks_for_menus();
+        jump_list::update_windows_jump_list(&recent);
+    }
+
+    fn play_track_by_id_now(&self, track_id: &str) {
+        let idx = {
+            let mut q = self.queue.lock();
+            if let Some(pos) = q.track_ids.iter().position(|id| id == track_id) {
+                pos
+            } else {
+                let all_ids: Vec<String> = {
+                    let cfg = self.config.lock().clone();
+                    self.library
+                        .lock()
+                        .snapshot(&cfg, Self::media_base_url())
+                        .tracks
+                        .into_iter()
+                        .map(|t| t.id)
+                        .collect()
+                };
+                if let Some(pos) = all_ids.iter().position(|id| id == track_id) {
+                    q.track_ids = all_ids;
+                    pos
+                } else {
+                    q.track_ids.insert(0, track_id.to_string());
+                    0
+                }
+            }
+        };
+        let _ = self.start_track_at_index(idx, true, false);
+    }
+
+    fn show_main_window(app: &AppHandle) {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.show();
+            let _ = win.unminimize();
+            let _ = win.set_focus();
+        }
+    }
+
+    fn handle_external_command(&self, app: &AppHandle, raw_cmd: &str) {
+        let cmd = raw_cmd.trim();
+        if cmd == "show" {
+            Self::show_main_window(app);
+            return;
+        }
+        if let Some(track_id) = cmd.strip_prefix("play:") {
+            self.play_track_by_id_now(track_id);
+            let _ = app.emit("tray-menu-refresh", ());
+            return;
+        }
+        if let Some(act) = cmd.strip_prefix("action:") {
+            match act {
+                "toggle" => {
+                    self.toggle_play_pause_inner();
+                    let _ = app.emit("tray-menu-refresh", ());
+                }
+                "next" => {
+                    self.advance_track(false);
+                    let _ = app.emit("tray-menu-refresh", ());
+                }
+                "prev" => {
+                    self.previous_track();
+                    let _ = app.emit("tray-menu-refresh", ());
+                }
+                "vinyl" => {
+                    Self::show_main_window(app);
+                    let _ = app.emit("app-command", "open-vinyl");
+                }
+                "mini" => {
+                    Self::show_main_window(app);
+                    let _ = app.emit("app-command", "toggle-mini");
+                }
+                "settings" => {
+                    Self::show_main_window(app);
+                    let _ = app.emit("app-command", "nav:settings");
+                }
+                "home" => {
+                    Self::show_main_window(app);
+                    let _ = app.emit("app-command", "nav:home");
+                }
+                "songs" => {
+                    Self::show_main_window(app);
+                    let _ = app.emit("app-command", "nav:songs");
+                }
+                "liked" => {
+                    Self::show_main_window(app);
+                    let _ = app.emit("app-command", "nav:liked");
+                }
+                "stats" => {
+                    Self::show_main_window(app);
+                    let _ = app.emit("app-command", "nav:stats");
+                }
+                _ => Self::show_main_window(app),
+            }
+        }
     }
 
     fn advance_track(&self, from_auto_end: bool) -> PlaybackStatus {
@@ -1398,69 +1526,230 @@ fn handle_media_request(
         .unwrap()
 }
 
-// ======================= System Tray Setup =======================
+// ======================= Steam-Style Custom Tray Menu & System Tray =======================
+
+#[derive(serde::Serialize)]
+struct TrayMenuTrackItem {
+    id: String,
+    title: String,
+    artist: String,
+    codec: String,
+    cover_url: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct TrayMenuPayload {
+    current_track: Option<TrayMenuTrackItem>,
+    is_playing: bool,
+    recent_tracks: Vec<TrayMenuTrackItem>,
+    ui_palette: String,
+    media_base_url: String,
+}
+
+fn track_to_tray_item(t: &Track) -> TrayMenuTrackItem {
+    TrayMenuTrackItem {
+        id: t.id.clone(),
+        title: t.title.clone(),
+        artist: t.artist.clone(),
+        codec: t.codec.clone(),
+        cover_url: t.cover_url.clone(),
+    }
+}
+
+#[tauri::command]
+fn get_tray_menu_data(state: State<'_, Arc<AppState>>) -> TrayMenuPayload {
+    let pb = state.playback_status();
+    let cfg = state.config.lock().clone();
+    let recent = state.recent_tracks_for_menus();
+    let current_track = pb.track_id.as_deref().and_then(|cid| {
+        state
+            .library
+            .lock()
+            .snapshot(&cfg, AppState::media_base_url())
+            .tracks
+            .into_iter()
+            .find(|t| t.id == cid)
+            .map(|t| track_to_tray_item(&t))
+    });
+
+    TrayMenuPayload {
+        current_track,
+        is_playing: pb.is_playing,
+        recent_tracks: recent.iter().map(track_to_tray_item).collect(),
+        ui_palette: cfg.ui_palette,
+        media_base_url: AppState::media_base_url().to_string(),
+    }
+}
+
+#[tauri::command]
+fn tray_menu_action(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    action: String,
+    track_id: Option<String>,
+) {
+    let keep_open = matches!(action.as_str(), "toggle" | "next" | "prev");
+    if !keep_open
+        && let Some(menu_win) = app.get_webview_window("tray-menu")
+    {
+        let _ = menu_win.hide();
+    }
+
+    match action.as_str() {
+        "hide" => {}
+        "play_track" => {
+            if let Some(tid) = track_id {
+                state.play_track_by_id_now(&tid);
+                let _ = app.emit("tray-menu-refresh", ());
+            }
+        }
+        "toggle" => {
+            state.toggle_play_pause_inner();
+            let _ = app.emit("tray-menu-refresh", ());
+        }
+        "next" => {
+            state.advance_track(false);
+            let _ = app.emit("tray-menu-refresh", ());
+        }
+        "prev" => {
+            state.previous_track();
+            let _ = app.emit("tray-menu-refresh", ());
+        }
+        "nav_home" => state.handle_external_command(&app, "action:home"),
+        "nav_songs" => state.handle_external_command(&app, "action:songs"),
+        "nav_liked" => state.handle_external_command(&app, "action:liked"),
+        "nav_stats" => state.handle_external_command(&app, "action:stats"),
+        "nav_settings" => state.handle_external_command(&app, "action:settings"),
+        "open_vinyl" => state.handle_external_command(&app, "action:vinyl"),
+        "toggle_mini" => state.handle_external_command(&app, "action:mini"),
+        "quit" => {
+            state.quitting.store(true, Ordering::Release);
+            state.discord_rpc.clear();
+            app.exit(0);
+        }
+        _ => {}
+    }
+}
+
+fn compute_tray_menu_height(has_current: bool, recent_count: usize) -> f64 {
+    let mut h = 14.0; // shell vertical padding + border
+    if has_current {
+        h += 52.0; // compact now playing transport strip
+    }
+    if recent_count > 0 {
+        h += (recent_count as f64) * 34.0 + 11.0; // recent tracks + divider
+    }
+    h += 128.0 + 11.0; // 4 nav items + divider
+    h += 96.0 + 11.0; // 3 mode/settings items + divider
+    h += 32.0 + 4.0; // Quit + subtle buffer
+    h
+}
+
+fn toggle_custom_tray_menu(app: &AppHandle, state: &Arc<AppState>, cursor: PhysicalPosition<f64>) {
+    let Some(menu_win) = app.get_webview_window("tray-menu") else {
+        return;
+    };
+
+    if menu_win.is_visible().unwrap_or(false) {
+        let _ = menu_win.hide();
+        return;
+    }
+
+    let has_current = state.playback_status().track_id.is_some();
+    let recent_count = state.recent_tracks_for_menus().len();
+    let logical_w = 288.0;
+    let logical_h = compute_tray_menu_height(has_current, recent_count);
+
+    let monitor = app
+        .monitor_from_point(cursor.x, cursor.y)
+        .ok()
+        .flatten()
+        .or_else(|| menu_win.current_monitor().ok().flatten());
+
+    let scale = monitor
+        .as_ref()
+        .map(|m| m.scale_factor())
+        .unwrap_or(1.0);
+    let w_px = (logical_w * scale).round() as i32;
+    let h_px = (logical_h * scale).round() as i32;
+    let cx = cursor.x.round() as i32;
+    let cy = cursor.y.round() as i32;
+
+    let (x, y) = if let Some(mon) = monitor {
+        let mx = mon.position().x;
+        let my = mon.position().y;
+        let mw = mon.size().width as i32;
+        let mh = mon.size().height as i32;
+        let margin = (8.0 * scale).round() as i32;
+
+        let raw_x = cx - w_px + (32.0 * scale).round() as i32;
+        let clamped_x = raw_x.clamp(mx + margin, (mx + mw - w_px - margin).max(mx + margin));
+
+        // Open upward above the tray icon just like Steam; flip downward if tray is at top edge
+        let above_y = cy - h_px - (10.0 * scale).round() as i32;
+        let raw_y = if above_y >= my + margin {
+            above_y
+        } else {
+            cy + (10.0 * scale).round() as i32
+        };
+        let clamped_y = raw_y.clamp(my + margin, (my + mh - h_px - margin).max(my + margin));
+        (clamped_x, clamped_y)
+    } else {
+        ((cx - w_px).max(8), (cy - h_px).max(8))
+    };
+
+    let _ = menu_win.set_size(Size::Logical(LogicalSize::new(logical_w, logical_h)));
+    let _ = menu_win.set_position(PhysicalPosition::new(x, y));
+    let _ = app.emit("tray-menu-refresh", ());
+    let _ = menu_win.show();
+    let _ = menu_win.set_focus();
+}
 
 fn setup_system_tray(app: &tauri::App, state: &Arc<AppState>) -> tauri::Result<()> {
-    let show_item = MenuItem::with_id(app, "tray-show", "Abrir Play Any", true, None::<&str>)?;
-    let sep1 = PredefinedMenuItem::separator(app)?;
-    let play_item = MenuItem::with_id(app, "tray-toggle", "Reproducir / Pausar", true, None::<&str>)?;
-    let next_item = MenuItem::with_id(app, "tray-next", "Siguiente canción", true, None::<&str>)?;
-    let prev_item = MenuItem::with_id(app, "tray-prev", "Canción anterior", true, None::<&str>)?;
-    let sep2 = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "tray-quit", "Salir de Play Any", true, None::<&str>)?;
-
-    let menu = Menu::with_items(
+    // Pre-warm frameless Steam-style tray popup window (hidden until right-click)
+    let _ = WebviewWindowBuilder::new(
         app,
-        &[
-            &show_item, &sep1, &play_item, &next_item, &prev_item, &sep2, &quit_item,
-        ],
-    )?;
+        "tray-menu",
+        WebviewUrl::App("tray-menu.html".into()),
+    )
+    .title("Play Any Menu")
+    .inner_size(288.0, 440.0)
+    .decorations(false)
+    .resizable(false)
+    .skip_taskbar(true)
+    .always_on_top(true)
+    .visible(false)
+    .shadow(true)
+    .build();
 
-    let menu_state = Arc::downgrade(state);
+    let click_state = Arc::downgrade(state);
     let mut builder = TrayIconBuilder::with_id("play-any-tray")
         .tooltip("Play Any · Opus & FLAC")
-        .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(move |app, event| {
-            let Some(st) = menu_state.upgrade() else {
-                return;
-            };
-            match event.id().as_ref() {
-                "tray-show" => {
-                    if let Some(win) = app.get_webview_window("main") {
-                        let _ = win.show();
-                        let _ = win.unminimize();
-                        let _ = win.set_focus();
+        .on_tray_icon_event(move |tray, event| {
+            let app_handle = tray.app_handle();
+            match event {
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } => {
+                    if let Some(menu_win) = app_handle.get_webview_window("tray-menu") {
+                        let _ = menu_win.hide();
+                    }
+                    AppState::show_main_window(app_handle);
+                }
+                TrayIconEvent::Click {
+                    button: MouseButton::Right,
+                    button_state: MouseButtonState::Up,
+                    position,
+                    ..
+                } => {
+                    if let Some(st) = click_state.upgrade() {
+                        toggle_custom_tray_menu(app_handle, &st, position);
                     }
                 }
-                "tray-toggle" => {
-                    st.toggle_play_pause_inner();
-                }
-                "tray-next" => {
-                    st.advance_track(false);
-                }
-                "tray-prev" => {
-                    st.previous_track();
-                }
-                "tray-quit" => {
-                    st.quitting.store(true, Ordering::Release);
-                    st.discord_rpc.clear();
-                    app.exit(0);
-                }
                 _ => {}
-            }
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-                && let Some(win) = tray.app_handle().get_webview_window("main")
-            {
-                let _ = win.show();
-                let _ = win.unminimize();
-                let _ = win.set_focus();
             }
         });
 
@@ -1490,6 +1779,19 @@ pub fn run() {
             handle_media_request(&protocol_state, &request)
         })
         .on_window_event(move |window, event| {
+            if window.label() == "tray-menu" {
+                match event {
+                    WindowEvent::Focused(false) => {
+                        let _ = window.hide();
+                    }
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                    _ => {}
+                }
+                return;
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let hide_to_tray = win_event_state.config.lock().minimize_to_tray
                     && !win_event_state.quitting.load(Ordering::Acquire);
@@ -1497,7 +1799,9 @@ pub fn run() {
                     api.prevent_close();
                     let _ = window.hide();
                 } else {
+                    win_event_state.quitting.store(true, Ordering::Release);
                     win_event_state.discord_rpc.clear();
+                    window.app_handle().exit(0);
                 }
             }
         })
@@ -1506,6 +1810,28 @@ pub fn run() {
             *setup_state.app_handle.lock() = Some(handle.clone());
 
             let _ = setup_system_tray(app, &setup_state);
+            setup_state.refresh_jump_list();
+
+            // Listen for Jump List / second-launch IPC commands
+            let ipc_state = Arc::downgrade(&setup_state);
+            let ipc_handle = handle.clone();
+            jump_list::start_ipc_server(move |cmd| {
+                if let Some(st) = ipc_state.upgrade() {
+                    st.handle_external_command(&ipc_handle, &cmd);
+                }
+            });
+
+            // Handle cold-start Jump List CLI arguments (e.g. launched directly via Taskbar Jump List)
+            if let Some(cli_cmd) = jump_list::parse_cli_command() {
+                let startup_state = Arc::downgrade(&setup_state);
+                let startup_handle = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(650));
+                    if let Some(st) = startup_state.upgrade() {
+                        st.handle_external_command(&startup_handle, &cli_cmd);
+                    }
+                });
+            }
 
             let init_opts = {
                 let cfg = setup_state.config.lock();
@@ -1695,6 +2021,8 @@ pub fn run() {
             update_preferences,
             check_for_updates,
             install_update,
+            get_tray_menu_data,
+            tray_menu_action,
             open_in_explorer,
             open_external_url,
         ])
