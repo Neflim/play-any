@@ -28,8 +28,10 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -107,13 +109,20 @@ fun PermissionEmptyState(
     onPickFolder: () -> Unit,
     onAddDetectedFolder: (String) -> Unit,
     onRescan: () -> Unit,
+    bottomPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val colors = LocalPlayAnyColors.current
     val activeLabel = selectedFolders.joinToString(", ") { it.trimEnd('/') }.ifBlank { "Ninguna" }
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(
+                start = 24.dp,
+                end = 24.dp,
+                top = 24.dp,
+                bottom = bottomPadding.calculateBottomPadding() + 24.dp,
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {

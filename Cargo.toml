@@ -1,6 +1,6 @@
 [package]
 name = "play-any"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 description = "Modern Rust desktop music player built for Opus & FLAC with Spotify-style Canvas loops and Download Any integration"
 

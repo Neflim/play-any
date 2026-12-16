@@ -1,12 +1,12 @@
-# Play Any v1.0.0
+# Play Any v1.0.1
 
 Reproductor de música nativo para **Opus** y **FLAC** en **Windows PC** (Rust + Tauri v2) y **Android** (Kotlin + Jetpack Compose + Media3), diseñado para integrarse con [Download Any](https://github.com/Leaandroo/download-any) y controles multimedia de Windows (SMTC / Mezcladora).
 
-## Descargas oficiales (v1.0.0)
+## Descargas oficiales (v1.0.1)
 
 Desde [GitHub Releases](https://github.com/Neflim/play-any/releases/latest):
 
-- **Windows (Instalador oficial):** `Play-Any-1.0.0-Setup.exe` — instalador en español con Menú Inicio, acceso directo en Escritorio y desinstalador limpio (sin UAC).
+- **Windows (Instalador oficial):** `Play-Any-1.0.1-Setup.exe` — instalador en español con Menú Inicio, acceso directo en Escritorio y desinstalador limpio (sin UAC).
 - **Windows (Portable):** `play-any.exe` — ejecutable único sin instalación (~5,6 MB).
 - **Android:** `play-any-android.apk` — APK firmado permanentemente (~2,0 MB) con actualización automática en 1 toque desde la app.
 

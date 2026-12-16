@@ -23,9 +23,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -33,8 +37,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Add
@@ -71,6 +77,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -80,7 +87,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -260,10 +269,19 @@ fun PlayAnyApp(
             Modifier.background(colors.bgRoot)
         }
 
-        val bottomBarReserve = when {
-            layout == AndroidUiLayout.APPLE_MINIMAL -> if (currentTrack != null) 92.dp else 16.dp
-            layout == AndroidUiLayout.FLOATING_ISLAND -> if (currentTrack != null) 168.dp else 94.dp
-            else -> if (currentTrack != null) 156.dp else 84.dp
+        val isDockedBottomLayout =
+            layout != AndroidUiLayout.FLOATING_ISLAND && layout != AndroidUiLayout.APPLE_MINIMAL
+        val navBarBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        var floatingDockHeightPx by remember(layout) { mutableIntStateOf(0) }
+        val measuredFloatingDockDp = with(LocalDensity.current) { floatingDockHeightPx.toDp() }
+        val floatingBottomReserve = if (isDockedBottomLayout) {
+            12.dp
+        } else {
+            val fallbackDock = when (layout) {
+                AndroidUiLayout.APPLE_MINIMAL -> if (currentTrack != null) 88.dp else 0.dp
+                else -> if (currentTrack != null) 156.dp else 76.dp
+            } + navBarBottomDp
+            maxOf(measuredFloatingDockDp, fallbackDock) + 12.dp
         }
 
         Box(
@@ -274,7 +292,8 @@ fun PlayAnyApp(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding(),
+                    .statusBarsPadding()
+                    .imePadding(),
             ) {
                 // Layout 4: APPLE_MINIMAL puts clean pill navigation at the TOP (no bottom nav!)
                 if (layout == AndroidUiLayout.APPLE_MINIMAL) {
@@ -287,6 +306,8 @@ fun PlayAnyApp(
                         },
                     )
                 }
+
+                val contentPad = PaddingValues(bottom = floatingBottomReserve)
 
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     if (!hasAudioPermission || (tracks.isEmpty() && activeTab != NavTab.SETTINGS)) {
@@ -307,9 +328,9 @@ fun PlayAnyApp(
                             onPickFolder = { folderPicker.launch(null) },
                             onAddDetectedFolder = { viewModel.addMusicFolder(it) },
                             onRescan = { viewModel.scanLibrary(triggerSystemRescan = true) },
+                            bottomPadding = contentPad,
                         )
                     } else {
-                        val contentPad = PaddingValues(bottom = bottomBarReserve)
                         when (activeTab) {
                             NavTab.HOME -> HomeScreen(
                                 tracks = tracks,
@@ -394,58 +415,101 @@ fun PlayAnyApp(
                         }
                     }
                 }
-            }
 
-            // Bottom Mini-Player + Layout-Specific Navigation Dock
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .navigationBarsPadding(),
-            ) {
-                if (currentTrack != null) {
-                    MiniNowPlayingBar(
-                        track = currentTrack,
-                        isPlaying = playback.isPlaying,
-                        progress = if (playback.durationMs > 0L) {
-                            (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
-                        } else 0f,
-                        floating = layout == AndroidUiLayout.FLOATING_ISLAND || layout == AndroidUiLayout.APPLE_MINIMAL,
-                        isVinylMode = layout == AndroidUiLayout.VINYL_RETRO,
-                        onOpenPlayer = { nowPlayingOpen = true },
-                        onTogglePlayPause = { viewModel.togglePlayPause() },
-                        onNext = { viewModel.nextTrack() },
-                    )
-                }
-
-                when (layout) {
-                    AndroidUiLayout.APPLE_MINIMAL -> Spacer(Modifier.height(6.dp))
-                    AndroidUiLayout.FLOATING_ISLAND -> FloatingCapsuleNavBar(
-                        activeTab = activeTab,
-                        onSelectTab = {
-                            activeTab = it
-                            selectedArtist = null
-                            selectedPlaylistId = null
-                        },
-                    )
-                    else -> ClassicBottomNavBar(
-                        activeTab = activeTab,
-                        onSelectTab = {
-                            activeTab = it
-                            selectedArtist = null
-                            selectedPlaylistId = null
-                        },
-                    )
+                // Docked layouts (Vinilo Retro & Estudio Clásico): Mini-Player + NavBar live inside the Column
+                // so scrollable content physically stops ABOVE Play Any's bar AND Android's 3-button nav bar.
+                if (isDockedBottomLayout) {
+                    if (currentTrack != null) {
+                        MiniNowPlayingBar(
+                            track = currentTrack,
+                            isPlaying = playback.isPlaying,
+                            progress = if (playback.durationMs > 0L) {
+                                (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
+                            } else 0f,
+                            floating = false,
+                            isVinylMode = layout == AndroidUiLayout.VINYL_RETRO,
+                            onOpenPlayer = { nowPlayingOpen = true },
+                            onTogglePlayPause = { viewModel.togglePlayPause() },
+                            onNext = { viewModel.nextTrack() },
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.bgPanel)
+                            .navigationBarsPadding(),
+                    ) {
+                        ClassicBottomNavBar(
+                            activeTab = activeTab,
+                            onSelectTab = {
+                                activeTab = it
+                                selectedArtist = null
+                                selectedPlaylistId = null
+                            },
+                        )
+                    }
                 }
             }
 
-            // Snackbar toasts
+            // Floating layouts (Isla Flotante & Barra Superior): measured dynamically including Android's nav bar
+            if (!isDockedBottomLayout) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .onSizeChanged { floatingDockHeightPx = it.height }
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color.Transparent,
+                                    colors.bgRoot.copy(alpha = 0.88f),
+                                    colors.bgRoot,
+                                )
+                            )
+                        )
+                        .navigationBarsPadding(),
+                ) {
+                    if (currentTrack != null) {
+                        MiniNowPlayingBar(
+                            track = currentTrack,
+                            isPlaying = playback.isPlaying,
+                            progress = if (playback.durationMs > 0L) {
+                                (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
+                            } else 0f,
+                            floating = true,
+                            isVinylMode = false,
+                            onOpenPlayer = { nowPlayingOpen = true },
+                            onTogglePlayPause = { viewModel.togglePlayPause() },
+                            onNext = { viewModel.nextTrack() },
+                        )
+                    }
+
+                    if (layout == AndroidUiLayout.FLOATING_ISLAND) {
+                        FloatingCapsuleNavBar(
+                            activeTab = activeTab,
+                            onSelectTab = {
+                                activeTab = it
+                                selectedArtist = null
+                                selectedPlaylistId = null
+                            },
+                        )
+                    } else {
+                        Spacer(Modifier.height(6.dp))
+                    }
+                }
+            }
+
+            // Snackbar toasts (always cleanly above bottom dock + system navigation buttons)
+            val snackbarBottom = if (isDockedBottomLayout) {
+                (if (currentTrack != null) 154.dp else 86.dp) + navBarBottomDp
+            } else {
+                floatingBottomReserve
+            }
             SnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = bottomBarReserve),
+                    .padding(bottom = snackbarBottom),
             )
 
             // Fullscreen Now Playing / Spinning Vinyl Retro Screen
@@ -484,12 +548,15 @@ fun PlayAnyApp(
             ModalBottomSheet(
                 onDismissRequest = { menuTrack = null },
                 containerColor = colors.bgElevated,
+                contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .navigationBarsPadding()
                         .padding(horizontal = 20.dp)
-                        .padding(bottom = 28.dp),
+                        .padding(bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -540,12 +607,15 @@ fun PlayAnyApp(
             ModalBottomSheet(
                 onDismissRequest = { playlistPickerTrackIds = null },
                 containerColor = colors.bgElevated,
+                contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .navigationBarsPadding()
                         .padding(horizontal = 20.dp)
-                        .padding(bottom = 28.dp),
+                        .padding(bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
@@ -575,12 +645,14 @@ fun PlayAnyApp(
             ModalBottomSheet(
                 onDismissRequest = { showQueueSheet = false },
                 containerColor = colors.bgElevated,
+                contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .navigationBarsPadding()
                         .padding(horizontal = 16.dp)
-                        .padding(bottom = 24.dp),
+                        .padding(bottom = 20.dp),
                 ) {
                     Text(
                         "Cola de reproducción (${queueList.size})",
@@ -760,6 +832,7 @@ private fun ClassicBottomNavBar(
     NavigationBar(
         containerColor = colors.bgPanel,
         tonalElevation = 0.dp,
+        windowInsets = WindowInsets(0, 0, 0, 0),
     ) {
         NavTab.entries.forEach { tab ->
             NavigationBarItem(
