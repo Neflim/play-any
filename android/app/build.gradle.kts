@@ -13,8 +13,13 @@ android {
         applicationId = "com.neflim.playany"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.6.1"
+        versionCode = 8
+        versionName = "0.6.3"
+
+        // Strip 80+ unused foreign locale tables from Material3 / Media3 resources.arsc
+        androidResources {
+            localeFilters += listOf("es", "en")
+        }
 
         vectorDrawables {
             useSupportLibrary = true
@@ -58,7 +63,17 @@ android {
 
     packaging {
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/*.kotlin_module",
+                "/META-INF/*.version",
+                "/META-INF/LICENSE*",
+                "/META-INF/NOTICE*",
+                "DebugProbesKt.bin",
+                "kotlin-tooling-metadata.json",
+                "kotlin/**",
+                "okhttp3/internal/publicsuffix/**",
+            )
         }
     }
 }
@@ -75,22 +90,20 @@ dependencies {
 
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
     // Media3 (ExoPlayer + MediaSession for Opus, FLAC, lockscreen & Bluetooth controls)
+    // Note: media3-ui intentionally omitted (Canvas video uses lightweight native TextureView!)
     val media3Version = "1.6.1"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-session:$media3Version")
     implementation("androidx.media3:media3-common:$media3Version")
-    implementation("androidx.media3:media3-ui:$media3Version")
 
     // Dynamic cover color extraction ("Camaleón") & album artwork loading
     implementation("androidx.palette:palette-ktx:1.0.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-guava:1.9.0")
 
     testImplementation("junit:junit:4.13.2")
 }

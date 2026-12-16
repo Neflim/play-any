@@ -74,6 +74,13 @@ function startSpinLoop() {
       vinylAnim.angularVel += (targetVel - vinylAnim.angularVel) * blend;
       if (Math.abs(vinylAnim.angularVel) < 0.05 && targetVel === 0) {
         vinylAnim.angularVel = 0;
+        const rotator = document.getElementById("vinyl-rotator");
+        if (rotator) {
+          rotator.style.transform = `rotate(${vinylAnim.rotationDeg.toFixed(2)}deg)`;
+        }
+        // Stop 60fps rAF completely once turntable finishes coasting to a stop (0% idle GPU/CPU!)
+        vinylAnim.rafId = null;
+        return;
       }
       vinylAnim.rotationDeg = (vinylAnim.rotationDeg + vinylAnim.angularVel * dt) % 360;
     }
@@ -170,7 +177,9 @@ export function renderVinylOverlay(overlayEl, callbacks) {
   }
 
   overlayEl.classList.add("open");
-  startSpinLoop();
+  if (state.playback.is_playing || vinylAnim.angularVel > 0.05 || vinylAnim.scrubbingDisc) {
+    startSpinLoop();
+  }
 
   const pb = state.playback;
   const key = `${track.id}|${track.liked}|${track.cover_url || ""}|${track.canvas_url || ""}|${track.title}|${track.artist}|${track.album}`;
@@ -399,6 +408,7 @@ export function renderVinylOverlay(overlayEl, callbacks) {
       const cy = rect.top + rect.height / 2;
 
       vinylAnim.scrubbingDisc = true;
+      startSpinLoop();
       vinylAnim.lastPointerAngle = Math.atan2(e.clientY - cy, e.clientX - cx);
       const curPos = state.playback.position_secs || 0;
       vinylAnim.scrubSecs = curPos;

@@ -413,9 +413,14 @@ private fun InteractiveVinylTurntable(
     val latestOnSeek by rememberUpdatedState(onSeek)
     val latestOnTogglePlay by rememberUpdatedState(onTogglePlayPause)
 
-    LaunchedEffect(Unit) {
+    // Only run VSync frame loop while playing or coasting to stop (0% GPU/CPU when paused!)
+    LaunchedEffect(playback.isPlaying) {
+        if (!playback.isPlaying && abs(angularVel) < 0.05f) {
+            angularVel = 0f
+            return@LaunchedEffect
+        }
         var lastNanos = 0L
-        while (true) {
+        while (latestIsPlaying || abs(angularVel) >= 0.05f) {
             withFrameNanos { frameNanos ->
                 if (lastNanos == 0L) {
                     lastNanos = frameNanos

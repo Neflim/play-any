@@ -109,6 +109,8 @@ pub struct LibraryStore {
     pub state: PersistentLibraryState,
     pub track_index: HashMap<String, usize>,
     metadata_cache: TrackMetadataCache,
+    cached_ffmpeg: Option<PathBuf>,
+    cached_ytdlp: Option<PathBuf>,
 }
 
 impl Default for LibraryStore {
@@ -124,10 +126,37 @@ impl LibraryStore {
             state: PersistentLibraryState::load(),
             track_index: HashMap::new(),
             metadata_cache: TrackMetadataCache::load(),
+            cached_ffmpeg: find_ffmpeg_binary(),
+            cached_ytdlp: find_ytdlp_binary(),
         }
     }
 
+    /// Fast O(N) in-memory recent tracks lookup (zero disk I/O, zero subprocesses, zero full snapshot).
+    pub fn recent_tracks(&self, limit: usize) -> Vec<Track> {
+        let mut played: Vec<&Track> = self
+            .tracks
+            .iter()
+            .filter(|t| t.last_played_unix.unwrap_or(0) > 0)
+            .collect();
+        played.sort_by_key(|t| std::cmp::Reverse(t.last_played_unix.unwrap_or(0)));
+
+        let mut out: Vec<Track> = played.into_iter().take(limit).cloned().collect();
+        if out.len() < limit {
+            for t in &self.tracks {
+                if !out.iter().any(|p| p.id == t.id) {
+                    out.push(t.clone());
+                    if out.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+
     pub fn rescan(&mut self, config: &AppConfig) {
+        self.cached_ffmpeg = find_ffmpeg_binary();
+        self.cached_ytdlp = find_ytdlp_binary();
         let mut discovered_audio: Vec<(PathBuf, String, u64, u64)> = Vec::new();
         let mut video_index = VideoIndex::default();
         let mut seen_paths: HashSet<String> = HashSet::new();
@@ -719,8 +748,8 @@ impl LibraryStore {
             .collect();
 
         let da = detect_download_any();
-        let ffmpeg = find_ffmpeg_binary();
-        let ytdlp = find_ytdlp_binary();
+        let ffmpeg = self.cached_ffmpeg.as_ref();
+        let ytdlp = self.cached_ytdlp.as_ref();
 
         LibrarySnapshot {
             tracks: self.tracks.clone(),

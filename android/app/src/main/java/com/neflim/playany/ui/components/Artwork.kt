@@ -1,8 +1,9 @@
 package com.neflim.playany.ui.components
 
+import android.graphics.Matrix
 import android.net.Uri
+import android.view.TextureView
 import android.view.ViewGroup
-import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -37,10 +38,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
-import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.neflim.playany.ui.theme.LocalPlayAnyColors
@@ -148,7 +147,6 @@ fun CodecBadge(
     )
 }
 
-@OptIn(UnstableApi::class)
 @Composable
 fun LoopingCanvasVideo(
     videoUri: String,
@@ -176,17 +174,36 @@ fun LoopingCanvasVideo(
 
     AndroidView(
         factory = { ctx ->
-            PlayerView(ctx).apply {
-                useController = false
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            val tv = TextureView(ctx).apply {
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT,
                 )
-                player = videoPlayer
             }
+            val applyCenterCrop = { vw: Int, vh: Int ->
+                if (vw > 0 && vh > 0 && tv.width > 0 && tv.height > 0) {
+                    val viewRatio = tv.width.toFloat() / tv.height.toFloat()
+                    val videoRatio = vw.toFloat() / vh.toFloat()
+                    val sx = if (videoRatio > viewRatio) videoRatio / viewRatio else 1f
+                    val sy = if (videoRatio < viewRatio) viewRatio / videoRatio else 1f
+                    val matrix = Matrix().apply {
+                        setScale(sx, sy, tv.width / 2f, tv.height / 2f)
+                    }
+                    tv.setTransform(matrix)
+                }
+            }
+            videoPlayer.addListener(object : Player.Listener {
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    applyCenterCrop(videoSize.width, videoSize.height)
+                }
+            })
+            tv.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                val vs = videoPlayer.videoSize
+                applyCenterCrop(vs.width, vs.height)
+            }
+            videoPlayer.setVideoTextureView(tv)
+            tv
         },
-        update = { it.player = videoPlayer },
         modifier = modifier,
     )
 }

@@ -190,6 +190,64 @@ impl AppState {
         status
     }
 
+    /// Lightweight continuous playback tick: avoids cloning & JSON-serializing the full
+    /// track queue Vec<String> every ~120ms while playing!
+    fn emit_playback_tick_light(&self) -> f64 {
+        #[derive(serde::Serialize)]
+        struct PlaybackLightTick {
+            seq: u64,
+            track_id: Option<String>,
+            is_playing: bool,
+            position_secs: f64,
+            duration_secs: f64,
+            volume: f32,
+            muted: bool,
+            shuffle: bool,
+            repeat_mode: RepeatMode,
+            queue_index: Option<usize>,
+            rms_left: f32,
+            rms_right: f32,
+            sample_rate: u32,
+            codec_active: Option<String>,
+        }
+
+        let seq = self.playback_seq.fetch_add(1, Ordering::AcqRel);
+        let (track_id, queue_index, shuffle, repeat_mode) = {
+            let q = self.queue.lock();
+            (
+                q.current_index.and_then(|i| q.track_ids.get(i)).cloned(),
+                q.current_index,
+                q.shuffle,
+                q.repeat_mode,
+            )
+        };
+
+        let Some(snap) = self.engine.lock().as_ref().map(|e| e.snapshot()) else {
+            return 0.0;
+        };
+        let pos = snap.position_secs;
+        let tick = PlaybackLightTick {
+            seq,
+            track_id,
+            is_playing: snap.is_playing,
+            position_secs: pos,
+            duration_secs: snap.duration_secs,
+            volume: snap.volume,
+            muted: snap.muted,
+            shuffle,
+            repeat_mode,
+            queue_index,
+            rms_left: snap.rms_left,
+            rms_right: snap.rms_right,
+            sample_rate: snap.sample_rate,
+            codec_active: snap.codec_active,
+        };
+        if let Some(ref handle) = *self.app_handle.lock() {
+            let _ = handle.emit("playback-tick", &tick);
+        }
+        pos
+    }
+
     fn emit_library(&self) {
         if let Some(ref handle) = *self.app_handle.lock() {
             let cfg = self.config.lock().clone();
@@ -252,28 +310,7 @@ impl AppState {
     }
 
     fn recent_tracks_for_menus(&self) -> Vec<Track> {
-        let cfg = self.config.lock().clone();
-        let snap = self.library.lock().snapshot(&cfg, Self::media_base_url());
-        let mut played: Vec<Track> = snap
-            .tracks
-            .iter()
-            .filter(|t| t.last_played_unix.unwrap_or(0) > 0)
-            .cloned()
-            .collect();
-        played.sort_by_key(|t| std::cmp::Reverse(t.last_played_unix.unwrap_or(0)));
-
-        if played.len() < 5 {
-            for t in snap.tracks {
-                if !played.iter().any(|p| p.id == t.id) {
-                    played.push(t);
-                    if played.len() >= 5 {
-                        break;
-                    }
-                }
-            }
-        }
-        played.truncate(5);
-        played
+        self.library.lock().recent_tracks(5)
     }
 
     fn refresh_jump_list(&self) {
@@ -287,16 +324,13 @@ impl AppState {
             if let Some(pos) = q.track_ids.iter().position(|id| id == track_id) {
                 pos
             } else {
-                let all_ids: Vec<String> = {
-                    let cfg = self.config.lock().clone();
-                    self.library
-                        .lock()
-                        .snapshot(&cfg, Self::media_base_url())
-                        .tracks
-                        .into_iter()
-                        .map(|t| t.id)
-                        .collect()
-                };
+                let all_ids: Vec<String> = self
+                    .library
+                    .lock()
+                    .tracks
+                    .iter()
+                    .map(|t| t.id.clone())
+                    .collect();
                 if let Some(pos) = all_ids.iter().position(|id| id == track_id) {
                     q.track_ids = all_ids;
                     pos
@@ -1558,25 +1592,31 @@ fn track_to_tray_item(t: &Track) -> TrayMenuTrackItem {
 
 #[tauri::command]
 fn get_tray_menu_data(state: State<'_, Arc<AppState>>) -> TrayMenuPayload {
-    let pb = state.playback_status();
-    let cfg = state.config.lock().clone();
-    let recent = state.recent_tracks_for_menus();
-    let current_track = pb.track_id.as_deref().and_then(|cid| {
-        state
-            .library
-            .lock()
-            .snapshot(&cfg, AppState::media_base_url())
-            .tracks
-            .into_iter()
-            .find(|t| t.id == cid)
-            .map(|t| track_to_tray_item(&t))
-    });
+    let is_playing = state
+        .engine
+        .lock()
+        .as_ref()
+        .is_some_and(|e| e.is_playing_fast());
+    let cur_id = {
+        let q = state.queue.lock();
+        q.current_index.and_then(|i| q.track_ids.get(i)).cloned()
+    };
+    let ui_palette = state.config.lock().ui_palette.clone();
+
+    let (current_track, recent) = {
+        let lib = state.library.lock();
+        let cur = cur_id
+            .as_deref()
+            .and_then(|cid| lib.get_track(cid))
+            .map(track_to_tray_item);
+        (cur, lib.recent_tracks(5))
+    };
 
     TrayMenuPayload {
         current_track,
-        is_playing: pb.is_playing,
+        is_playing,
         recent_tracks: recent.iter().map(track_to_tray_item).collect(),
-        ui_palette: cfg.ui_palette,
+        ui_palette,
         media_base_url: AppState::media_base_url().to_string(),
     }
 }
@@ -1646,8 +1686,29 @@ fn compute_tray_menu_height(has_current: bool, recent_count: usize) -> f64 {
 }
 
 fn toggle_custom_tray_menu(app: &AppHandle, state: &Arc<AppState>, cursor: PhysicalPosition<f64>) {
-    let Some(menu_win) = app.get_webview_window("tray-menu") else {
-        return;
+    // Lazily create the tray-menu WebView2 window on first right-click to save ~5-10 MB RAM at startup!
+    let menu_win = match app.get_webview_window("tray-menu") {
+        Some(win) => win,
+        None => {
+            let Ok(created) = WebviewWindowBuilder::new(
+                app,
+                "tray-menu",
+                WebviewUrl::App("tray-menu.html".into()),
+            )
+            .title("Play Any Menu")
+            .inner_size(288.0, 440.0)
+            .decorations(false)
+            .resizable(false)
+            .skip_taskbar(true)
+            .always_on_top(true)
+            .visible(false)
+            .shadow(true)
+            .build()
+            else {
+                return;
+            };
+            created
+        }
     };
 
     if menu_win.is_visible().unwrap_or(false) {
@@ -1655,8 +1716,8 @@ fn toggle_custom_tray_menu(app: &AppHandle, state: &Arc<AppState>, cursor: Physi
         return;
     }
 
-    let has_current = state.playback_status().track_id.is_some();
-    let recent_count = state.recent_tracks_for_menus().len();
+    let has_current = state.queue.lock().current_index.is_some();
+    let recent_count = state.library.lock().tracks.len().min(5);
     let logical_w = 288.0;
     let logical_h = compute_tray_menu_height(has_current, recent_count);
 
@@ -1706,22 +1767,6 @@ fn toggle_custom_tray_menu(app: &AppHandle, state: &Arc<AppState>, cursor: Physi
 }
 
 fn setup_system_tray(app: &tauri::App, state: &Arc<AppState>) -> tauri::Result<()> {
-    // Pre-warm frameless Steam-style tray popup window (hidden until right-click)
-    let _ = WebviewWindowBuilder::new(
-        app,
-        "tray-menu",
-        WebviewUrl::App("tray-menu.html".into()),
-    )
-    .title("Play Any Menu")
-    .inner_size(288.0, 440.0)
-    .decorations(false)
-    .resizable(false)
-    .skip_taskbar(true)
-    .always_on_top(true)
-    .visible(false)
-    .shadow(true)
-    .build();
-
     let click_state = Arc::downgrade(state);
     let mut builder = TrayIconBuilder::with_id("play-any-tray")
         .tooltip("Play Any · Opus & FLAC")
@@ -1944,7 +1989,6 @@ pub fn run() {
                 .spawn(move || {
                     let mut ticks_since_smtc: u32 = 0;
                     loop {
-                        std::thread::sleep(Duration::from_millis(80));
                         let Some(st) = tick_state.upgrade() else {
                             break;
                         };
@@ -1954,16 +1998,20 @@ pub fn run() {
                             .as_ref()
                             .is_some_and(|e| e.is_playing_fast());
                         if playing {
-                            let status = st.emit_playback();
+                            let pos = st.emit_playback_tick_light();
                             ticks_since_smtc += 1;
-                            if ticks_since_smtc >= 25 {
+                            if ticks_since_smtc >= 16 {
                                 ticks_since_smtc = 0;
                                 if let Some(ref mut mc) = *st.media_controls.lock() {
-                                    mc.update_playback(true, status.position_secs);
+                                    mc.update_playback(true, pos);
                                 }
                             }
+                            drop(st);
+                            std::thread::sleep(Duration::from_millis(120));
                         } else {
                             ticks_since_smtc = 0;
+                            drop(st);
+                            std::thread::sleep(Duration::from_millis(260));
                         }
                     }
                 })

@@ -75,6 +75,7 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
     private var lastExtractedCoverUri: String? = null
+    private val coverAccentCache = LinkedHashMap<String, Long>(64, 0.75f, true)
 
     init {
         AudioEffectBridge.updateEq(_userState.value.eqEnabled, _userState.value.eqPreset)
@@ -108,20 +109,23 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             while (isActive) {
                 val mc = controller
-                if (mc != null && mc.mediaItemCount > 0) {
+                if (mc != null && mc.isPlaying && mc.mediaItemCount > 0) {
                     val pos = mc.currentPosition.coerceAtLeast(0L)
                     val dur = mc.duration.takeIf { it > 0L }
                         ?: currentTrack()?.durationMs
                         ?: 0L
                     _playback.update {
-                        if (it.positionMs != pos || it.durationMs != dur || it.isPlaying != mc.isPlaying) {
-                            it.copy(positionMs = pos, durationMs = dur, isPlaying = mc.isPlaying)
+                        if (it.positionMs != pos || it.durationMs != dur || !it.isPlaying) {
+                            it.copy(positionMs = pos, durationMs = dur, isPlaying = true)
                         } else {
                             it
                         }
                     }
+                    delay(140L)
+                } else {
+                    // Low-power idle sleep when paused (6x fewer wakeups!)
+                    delay(750L)
                 }
-                delay(120L)
             }
         }
     }
@@ -480,6 +484,12 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
             _adaptiveColor.value = 0xFF1ED760L
             return
         }
+        synchronized(coverAccentCache) {
+            coverAccentCache[coverUri]
+        }?.let { cached ->
+            _adaptiveColor.value = cached
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val bmp = loadScaledBitmap(coverUri) ?: return@launch
             val palette = Palette.from(bmp).generate()
@@ -499,8 +509,16 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
                 hsv[2] = hsv[2].coerceIn(0.68f, 0.92f)
                 android.graphics.Color.HSVToColor(hsv)
             }
+            val argb = finalInt.toLong() and 0xFFFFFFFFL
+            synchronized(coverAccentCache) {
+                if (coverAccentCache.size >= 64) {
+                    val oldest = coverAccentCache.entries.firstOrNull()?.key
+                    if (oldest != null) coverAccentCache.remove(oldest)
+                }
+                coverAccentCache[coverUri] = argb
+            }
             withContext(Dispatchers.Main) {
-                _adaptiveColor.value = finalInt.toLong() and 0xFFFFFFFFL
+                _adaptiveColor.value = argb
             }
         }
     }

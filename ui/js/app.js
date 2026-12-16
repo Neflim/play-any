@@ -1077,7 +1077,7 @@ const callbacks = {
       autoMatchCanvasById: partial.auto_match_canvas_by_id ?? null,
       syncDownloadAnyFolder: partial.sync_download_any_folder ?? null,
       showCanvasPanel: partial.show_canvas_panel ?? null,
-      uiTheme: partial.ui_theme ?? null,
+      uiTheme: null,
       uiLayout: partial.ui_layout ?? null,
       uiPalette: partial.ui_palette ?? null,
       autoCheckUpdates: partial.auto_check_updates ?? null,
@@ -1116,7 +1116,9 @@ function applyPlaybackUpdate(status) {
 
   const prevTrackId = state.playback.track_id;
   const prevPlaying = state.playback.is_playing;
-  state.playback = status;
+  // Lightweight playback ticks omit the full queue array to avoid cloning/serializing it every 120ms
+  const mergedQueue = Array.isArray(status.queue) ? status.queue : state.playback.queue;
+  state.playback = { ...status, queue: mergedQueue };
 
   const track = getCurrentTrack();
   if (track && prevTrackId !== status.track_id) {

@@ -19,6 +19,7 @@ import android.widget.RemoteViews
 import com.neflim.playany.MainActivity
 import com.neflim.playany.R
 import com.neflim.playany.player.PlayAnyPlaybackService
+import java.util.concurrent.Executors
 
 data class WidgetTrackSnapshot(
     val title: String = "Play Any",
@@ -39,17 +40,45 @@ class PlayAnyWidgetProvider : AppWidgetProvider() {
         @Volatile
         private var lastSnapshot: WidgetTrackSnapshot = WidgetTrackSnapshot()
 
+        @Volatile
+        private var cachedCoverUri: String? = null
+
+        @Volatile
+        private var cachedCoverBitmap: Bitmap? = null
+
+        private val widgetExecutor = Executors.newSingleThreadExecutor()
+
         fun updateAllWidgets(context: Context, snapshot: WidgetTrackSnapshot) {
             lastSnapshot = snapshot
-            val manager = AppWidgetManager.getInstance(context)
-            val ids = manager.getAppWidgetIds(ComponentName(context, PlayAnyWidgetProvider::class.java))
+            val appCtx = context.applicationContext
+            val manager = AppWidgetManager.getInstance(appCtx)
+            val ids = manager.getAppWidgetIds(ComponentName(appCtx, PlayAnyWidgetProvider::class.java))
             if (ids.isEmpty()) return
 
-            val views = buildRemoteViews(context, snapshot)
-            ids.forEach { id -> manager.updateAppWidget(id, views) }
+            // Decode/scale cover off the main playback thread and reuse cached Bitmap across play/pause ticks
+            widgetExecutor.execute {
+                val bmp = resolveCachedCover(appCtx, snapshot.coverUri)
+                val views = buildRemoteViews(appCtx, snapshot, bmp)
+                ids.forEach { id -> manager.updateAppWidget(id, views) }
+            }
         }
 
-        private fun buildRemoteViews(context: Context, snap: WidgetTrackSnapshot): RemoteViews {
+        private fun resolveCachedCover(context: Context, uriStr: String?): Bitmap? {
+            if (uriStr.isNullOrBlank()) return null
+            if (uriStr == cachedCoverUri) {
+                cachedCoverBitmap?.takeIf { !it.isRecycled }?.let { return it }
+            }
+            val fresh = loadRoundedCover(context, uriStr)
+            cachedCoverUri = uriStr
+            cachedCoverBitmap = fresh
+            return fresh
+        }
+
+        private fun buildRemoteViews(
+            context: Context,
+            snap: WidgetTrackSnapshot,
+            roundedBmp: Bitmap?,
+        ): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_play_any)
             views.setTextViewText(R.id.widget_title, snap.title)
             views.setTextViewText(R.id.widget_artist, snap.artist)
@@ -59,7 +88,6 @@ class PlayAnyWidgetProvider : AppWidgetProvider() {
                 if (snap.isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play,
             )
 
-            val roundedBmp = snap.coverUri?.let { loadRoundedCover(context, it) }
             if (roundedBmp != null) {
                 views.setImageViewBitmap(R.id.widget_cover, roundedBmp)
             } else {
@@ -126,8 +154,13 @@ class PlayAnyWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray,
     ) {
-        val views = buildRemoteViews(context, lastSnapshot)
-        appWidgetIds.forEach { id -> appWidgetManager.updateAppWidget(id, views) }
+        val appCtx = context.applicationContext
+        val snap = lastSnapshot
+        widgetExecutor.execute {
+            val bmp = resolveCachedCover(appCtx, snap.coverUri)
+            val views = buildRemoteViews(appCtx, snap, bmp)
+            appWidgetIds.forEach { id -> appWidgetManager.updateAppWidget(id, views) }
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
