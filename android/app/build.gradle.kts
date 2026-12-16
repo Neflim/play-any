@@ -1,7 +1,36 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.isFile) {
+        val text = keystorePropsFile.readText(Charsets.UTF_8).removePrefix("\uFEFF")
+        load(text.reader())
+    }
+}
+
+fun signingProp(propKey: String, envKey: String): String? =
+    System.getenv(envKey)?.takeIf { it.isNotBlank() }
+        ?: keystoreProps.getProperty(propKey)?.trim()?.takeIf { it.isNotBlank() }
+
+val releaseStoreFilePath = signingProp("storeFile", "ANDROID_KEYSTORE_PATH")
+val releaseStorePassword = signingProp("storePassword", "ANDROID_KEYSTORE_PASSWORD")
+val releaseKeyAlias = signingProp("keyAlias", "ANDROID_KEY_ALIAS")
+val releaseKeyPassword = signingProp("keyPassword", "ANDROID_KEY_PASSWORD")
+val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank() &&
+    file(releaseStoreFilePath).isFile
+
+if (keystorePropsFile.isFile && !hasReleaseSigning) {
+    error("keystore.properties existe pero no se pudo cargar el keystore de release en: $releaseStoreFilePath")
 }
 
 android {
@@ -13,8 +42,8 @@ android {
         applicationId = "com.neflim.playany"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.6.3"
+        versionCode = 9
+        versionName = "0.6.4"
 
         // Strip 80+ unused foreign locale tables from Material3 / Media3 resources.arsc
         androidResources {
@@ -26,11 +55,29 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStoreFilePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

@@ -4,7 +4,7 @@ Hoja de ruta consolidada para llevar **Play Any** (Windows PC en Rust + Tauri v2
 
 ---
 
-## Completado hasta v0.6.2
+## Completado hasta v0.6.4
 
 - **v0.1.0 — v0.2.1**: Motor de audio nativo en Rust puro (**Opus** 48 kHz + **FLAC** Hi-Res), UI estilo Spotify, Canvas en loop (10s+) con recorte por FFmpeg, auto-detección por `[ID]` de YouTube, SMTC compatible con *Mezcladora*, caché incremental de metadatos y actualizador automático en 1 clic desde GitHub Releases.
 - **v0.3.0**: Ecualizador gráfico de 10 bandas en Rust puro, normalización de volumen, crossfade equal-power, portadas personalizadas + collage 2×2, selección múltiple en lote, reordenar arrastrando, System Tray, Mini-reproductor flotante (`Ctrl+M`), Discord Rich Presence nativo, *Tu Resumen* y Descarga rápida integrada.
@@ -17,6 +17,10 @@ Hoja de ruta consolidada para llevar **Play Any** (Windows PC en Rust + Tauri v2
 - **v0.6.3 — Optimización profunda (PC + Android)**:
   - **PC (`play-any.exe`)**: reducido de **11,41 MB → 5,59 MB (-51%)** (`opt-level="z"`, Fat LTO, `codegen-units=1`, `panic="abort"`), menú Tray en carga *lazy* (sin proceso WebView2 secundario al arrancar), ticks de reproducción livianos sin clonar la cola entera, caché de `ffmpeg`/`yt-dlp`, `rAF` en 0% al pausar el vinilo y limpieza de CSS/JS legado.
   - **Android (`play-any-android.apk`)**: reducido de **2,75 MB → 2,01 MB (-27%)** (`resources.arsc` -94% filtrando idiomas `es`/`en`, reemplazo de `media3-ui` por `TextureView` nativo, eliminación de `coroutines-guava` y metadatos muertos), 0% GPU/VSync al pausar el vinilo, polling en reposo 6× menor, caché LRU de colores de portada y decodificación asíncrona con caché en el Widget.
+
+- **v0.6.4 — Firma permanente + Auto-actualizador nativo en Android**:
+  - Certificado de release propio (`play-any-release.jks`, RSA 2048 válido 25 años) sincronizado por **GitHub Actions Secrets** para que cada compilación local o en la nube firme con la misma identidad.
+  - Descarga directa del APK dentro de la app con barra de progreso + `FileProvider` + disparo automático del instalador nativo de Android (conservando playlists, portadas y carpetas).
 
 ---
 
@@ -43,7 +47,6 @@ Hoja de ruta consolidada para llevar **Play Any** (Windows PC en Rust + Tauri v2
 
 ### v1.0.0 — Lanzamiento Público y Distribución
 - **Instalador oficial de Windows** (`.exe` NSIS / `.msi`) con accesos directos, asociación de formatos de audio y desinstalador limpio (además del `.exe` portable).
-- **Firma estable de release para Android** (keystore dedicado para actualizar siempre sin reinstalar).
 - **Landing page oficial (GitHub Pages)** con capturas interactivas de PC + Android, guía del combo con *Download Any* y botones de descarga conectados automáticamente al último Release de `Neflim/play-any`.
 
 ---

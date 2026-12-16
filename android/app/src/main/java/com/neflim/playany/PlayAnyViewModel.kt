@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
 
 class PlayAnyViewModel(application: Application) : AndroidViewModel(application) {
@@ -69,6 +70,12 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
     private val _checkingUpdates = MutableStateFlow(false)
     val checkingUpdates: StateFlow<Boolean> = _checkingUpdates.asStateFlow()
 
+    private val _updateDownloadProgress = MutableStateFlow<Int?>(null)
+    val updateDownloadProgress: StateFlow<Int?> = _updateDownloadProgress.asStateFlow()
+
+    private var cachedApkFile: File? = null
+    private var cachedApkVersion: String? = null
+
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
@@ -81,6 +88,10 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
         AudioEffectBridge.updateEq(_userState.value.eqEnabled, _userState.value.eqPreset)
         connectMediaController()
         startPositionTicker()
+        viewModelScope.launch {
+            delay(3000L)
+            checkUpdates(silent = true)
+        }
     }
 
     private fun connectMediaController() {
@@ -429,7 +440,7 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
         showToast(if (uri == null) "Canvas quitado" else "Video Canvas asignado en loop")
     }
 
-    fun checkUpdates() {
+    fun checkUpdates(silent: Boolean = false) {
         if (_checkingUpdates.value) return
         _checkingUpdates.value = true
         viewModelScope.launch {
@@ -438,12 +449,48 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
             res.onSuccess { info ->
                 _updateInfo.value = info
                 if (info.updateAvailable) {
-                    showToast("¡Nueva versión disponible: v${info.latestVersion}!")
-                } else {
+                    showToast("¡Nueva versión disponible: Play Any v${info.latestVersion}!")
+                } else if (!silent) {
                     showToast("Play Any ya está actualizada (v${info.currentVersion})")
                 }
             }.onFailure { err ->
-                showToast("No se pudo comprobar: ${err.message ?: "sin conexión"}")
+                if (!silent) {
+                    showToast("No se pudo comprobar: ${err.message ?: "sin conexión"}")
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val info = _updateInfo.value ?: return
+        val apkUrl = info.apkDownloadUrl ?: return
+        if (_updateDownloadProgress.value != null) return
+
+        val ctx = getApplication<Application>()
+        val existing = cachedApkFile
+        if (existing != null && existing.isFile && cachedApkVersion == info.latestVersion) {
+            val launched = UpdateChecker.launchApkInstaller(ctx, existing)
+            if (!launched) {
+                showToast("Activá 'Permitir desde esta fuente' y tocá Actualizar de nuevo")
+            }
+            return
+        }
+
+        _updateDownloadProgress.value = 1
+        viewModelScope.launch {
+            val res = UpdateChecker.downloadApkToCache(ctx, apkUrl) { pct ->
+                _updateDownloadProgress.value = pct
+            }
+            _updateDownloadProgress.value = null
+            res.onSuccess { file ->
+                cachedApkFile = file
+                cachedApkVersion = info.latestVersion
+                val launched = UpdateChecker.launchApkInstaller(ctx, file)
+                if (!launched) {
+                    showToast("Activá 'Permitir desde esta fuente' y tocá Actualizar de nuevo")
+                }
+            }.onFailure { err ->
+                showToast("Error descargando actualización: ${err.message ?: "fallo de red"}")
             }
         }
     }

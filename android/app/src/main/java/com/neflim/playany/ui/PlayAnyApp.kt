@@ -124,6 +124,7 @@ fun PlayAnyApp(
     val isScanning by viewModel.isScanning.collectAsState()
     val updateInfo by viewModel.updateInfo.collectAsState()
     val checkingUpdates by viewModel.checkingUpdates.collectAsState()
+    val updateDownloadProgress by viewModel.updateDownloadProgress.collectAsState()
     val toastMsg by viewModel.toastMessage.collectAsState()
 
     val audioPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -376,6 +377,7 @@ fun PlayAnyApp(
                                 trackCount = tracks.size,
                                 updateInfo = updateInfo,
                                 checkingUpdates = checkingUpdates,
+                                updateDownloadProgress = updateDownloadProgress,
                                 onSelectLayout = { viewModel.setUiLayout(it) },
                                 onSelectPalette = { viewModel.setUiPalette(it) },
                                 onUpdateEq = { en, pr -> viewModel.updateEq(en, pr) },
@@ -385,7 +387,8 @@ fun PlayAnyApp(
                                 onToggleSubfolders = { viewModel.setIncludeSubfolders(it) },
                                 onToggleExcludeJunk = { viewModel.setExcludeVoiceAndSystemAudio(it) },
                                 onRescan = { viewModel.scanLibrary(triggerSystemRescan = true) },
-                                onCheckUpdates = { viewModel.checkUpdates() },
+                                onCheckUpdates = { viewModel.checkUpdates(silent = false) },
+                                onInstallUpdate = { viewModel.downloadAndInstallUpdate() },
                                 bottomPadding = contentPad,
                             )
                         }

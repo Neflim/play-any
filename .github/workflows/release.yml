@@ -47,8 +47,19 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Run Android unit tests and build APK
+      - name: Decode Android release keystore
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        shell: bash
+        run: |
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > "$RUNNER_TEMP/play-any-release.jks"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/play-any-release.jks" >> "$GITHUB_ENV"
+
+      - name: Run Android unit tests and build signed APK
         working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
           ./gradlew testDebugUnitTest assembleRelease --no-daemon

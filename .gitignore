@@ -13,8 +13,11 @@ desktop.ini
 .vscode/
 .idea/
 
-# Android Gradle build & local SDK path
+# Android Gradle build, local SDK & private signing credentials
 /android/local.properties
+/android/keystore.properties
+**/*.jks
+**/*.keystore
 /android/.gradle
 /android/build
 /android/app/build

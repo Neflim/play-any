@@ -55,6 +55,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -1069,6 +1070,7 @@ fun SettingsScreen(
     trackCount: Int,
     updateInfo: UpdateCheckInfo?,
     checkingUpdates: Boolean,
+    updateDownloadProgress: Int?,
     onSelectLayout: (AndroidUiLayout) -> Unit,
     onSelectPalette: (AndroidPalette) -> Unit,
     onUpdateEq: (Boolean, EqPreset) -> Unit,
@@ -1079,6 +1081,7 @@ fun SettingsScreen(
     onToggleExcludeJunk: (Boolean) -> Unit,
     onRescan: () -> Unit,
     onCheckUpdates: () -> Unit,
+    onInstallUpdate: () -> Unit,
     bottomPadding: PaddingValues,
 ) {
     val colors = LocalPlayAnyColors.current
@@ -1413,34 +1416,61 @@ fun SettingsScreen(
             }
         }
 
-        // 5. GitHub Releases Updater
+        // 5. GitHub Releases In-App Auto-Updater
         item {
-            SettingsCard(title = "Actualizaciones (GitHub Releases)", icon = Icons.Rounded.Download) {
+            SettingsCard(title = "Actualizaciones automáticas", icon = Icons.Rounded.Download) {
                 Text(
                     text = when {
-                        updateInfo?.updateAvailable == true -> "¡Disponible Play Any v${updateInfo.latestVersion}!"
+                        updateDownloadProgress != null -> "Descargando Play Any v${updateInfo?.latestVersion ?: ""}... $updateDownloadProgress%"
+                        updateInfo?.updateAvailable == true -> "¡Disponible Play Any v${updateInfo.latestVersion}! Actualizá en 1 toque conservando tus playlists y carpetas."
                         updateInfo != null -> "Tenés la última versión instalada (v${updateInfo.currentVersion})."
-                        else -> "Consultá si hay una versión nueva del APK en Neflim/play-any."
+                        else -> "Comprobá y descargá actualizaciones firmadas directo desde Neflim/play-any sin desinstalar."
                     },
                     color = if (updateInfo?.updateAvailable == true) colors.accent else colors.textSecondary,
                     fontSize = 13.sp,
                     fontWeight = if (updateInfo?.updateAvailable == true) FontWeight.Bold else FontWeight.Normal,
                 )
+                if (updateDownloadProgress != null) {
+                    Spacer(Modifier.height(10.dp))
+                    LinearProgressIndicator(
+                        progress = { (updateDownloadProgress / 100f).coerceIn(0f, 1f) },
+                        color = colors.accent,
+                        trackColor = colors.bgPanel,
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                    )
+                }
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onCheckUpdates, enabled = !checkingUpdates, shape = CircleShape) {
+                    OutlinedButton(
+                        onClick = onCheckUpdates,
+                        enabled = !checkingUpdates && updateDownloadProgress == null,
+                        shape = CircleShape,
+                    ) {
                         Text(if (checkingUpdates) "Buscando..." else "Buscar actualizaciones")
                     }
                     if (updateInfo?.updateAvailable == true) {
-                        Button(
-                            onClick = {
-                                val targetUrl = updateInfo.apkDownloadUrl ?: updateInfo.releaseUrl
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
-                            shape = CircleShape,
-                        ) {
-                            Text("Descargar APK", fontWeight = FontWeight.Bold)
+                        if (!updateInfo.apkDownloadUrl.isNullOrBlank()) {
+                            Button(
+                                onClick = onInstallUpdate,
+                                enabled = updateDownloadProgress == null,
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                                shape = CircleShape,
+                            ) {
+                                Text(
+                                    if (updateDownloadProgress != null) "Descargando..." else "Actualizar ahora",
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(updateInfo.releaseUrl)))
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                                shape = CircleShape,
+                            ) {
+                                Text("Abrir release", fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
