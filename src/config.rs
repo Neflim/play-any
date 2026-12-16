@@ -11,6 +11,7 @@ pub struct DownloadAnyInfo {
     pub config_path: Option<PathBuf>,
     pub output_dir: Option<String>,
     pub audio_format: Option<String>,
+    pub cookies_file: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -28,6 +29,14 @@ pub struct AppConfig {
     pub shuffle: bool,
     pub repeat_mode: RepeatMode,
     pub show_canvas_panel: bool,
+    // v0.3.0 Audio DSP & Desktop features
+    pub eq_enabled: bool,
+    pub eq_preset: String,
+    pub eq_bands: [f32; 10],
+    pub loudness_normalize: bool,
+    pub crossfade_secs: u8,
+    pub minimize_to_tray: bool,
+    pub discord_rpc_enabled: bool,
 }
 
 impl Default for AppConfig {
@@ -61,6 +70,13 @@ impl Default for AppConfig {
             shuffle: false,
             repeat_mode: RepeatMode::Off,
             show_canvas_panel: true,
+            eq_enabled: false,
+            eq_preset: "flat".to_string(),
+            eq_bands: [0.0; 10],
+            loudness_normalize: false,
+            crossfade_secs: 0,
+            minimize_to_tray: false,
+            discord_rpc_enabled: true,
         }
     }
 }
@@ -104,6 +120,10 @@ impl AppConfig {
         Self::data_dir().join("covers")
     }
 
+    pub fn custom_art_dir() -> PathBuf {
+        Self::data_dir().join("custom_art")
+    }
+
     pub fn canvases_dir() -> PathBuf {
         Self::data_dir().join("canvases")
     }
@@ -130,8 +150,6 @@ impl AppConfig {
             push_unique_dir(&mut cfg.folders, dir);
         }
 
-        // If the user explicitly chose a preferred Download Any audio format inside Play Any,
-        // automatically re-sync Download Any's config.json on startup when Download Any drifted.
         if let Some(ref pref) = cfg.preferred_download_any_format
             && da.detected
             && da.audio_format.as_deref() != Some(pref.as_str())
@@ -146,6 +164,10 @@ impl AppConfig {
             cfg.ui_theme = "spotify".to_string();
         }
         cfg.volume = cfg.volume.clamp(0.0, 1.0);
+        cfg.crossfade_secs = cfg.crossfade_secs.min(8);
+        for b in &mut cfg.eq_bands {
+            *b = b.clamp(-12.0, 12.0);
+        }
         cfg
     }
 
@@ -160,8 +182,6 @@ impl AppConfig {
     }
 }
 
-/// Checks if `download_any.exe` is currently running so we can warn the user that
-/// Download Any reloads `config.json` only when restarted.
 pub fn is_download_any_running() -> bool {
     #[cfg(windows)]
     {
@@ -180,7 +200,6 @@ pub fn is_download_any_running() -> bool {
     false
 }
 
-/// Detects the installed `download-any` desktop config so Play Any stays synced with it.
 pub fn detect_download_any() -> DownloadAnyInfo {
     let Some(cfg_root) = dirs::config_dir() else {
         return DownloadAnyInfo {
@@ -188,6 +207,7 @@ pub fn detect_download_any() -> DownloadAnyInfo {
             config_path: None,
             output_dir: None,
             audio_format: None,
+            cookies_file: None,
         };
     };
     let da_cfg_path = cfg_root.join("download-any").join("config.json");
@@ -197,6 +217,7 @@ pub fn detect_download_any() -> DownloadAnyInfo {
             config_path: None,
             output_dir: None,
             audio_format: None,
+            cookies_file: None,
         };
     };
     let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) else {
@@ -205,6 +226,7 @@ pub fn detect_download_any() -> DownloadAnyInfo {
             config_path: Some(da_cfg_path),
             output_dir: None,
             audio_format: None,
+            cookies_file: None,
         };
     };
 
@@ -217,16 +239,21 @@ pub fn detect_download_any() -> DownloadAnyInfo {
         .get("audio_format")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
+    let cookies_file = val
+        .get("cookies_file")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && Path::new(s).is_file());
 
     DownloadAnyInfo {
         detected: true,
         config_path: Some(da_cfg_path),
         output_dir,
         audio_format,
+        cookies_file,
     }
 }
 
-/// Updates `download-any`'s `config.json` with the requested audio format (e.g. `Opus` or `Flac`).
 pub fn set_download_any_audio_format(format_variant: &str) -> anyhow::Result<()> {
     let info = detect_download_any();
     let path = info
@@ -244,10 +271,7 @@ pub fn set_download_any_audio_format(format_variant: &str) -> anyhow::Result<()>
     Ok(())
 }
 
-/// Finds `ffmpeg` (and sibling `ffprobe`) either from Download Any's bundled runtime or system PATH.
-pub fn find_ffmpeg_binary() -> Option<PathBuf> {
-    let exe_name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
-
+fn find_in_download_any_runtime_or_path(exe_name: &str) -> Option<PathBuf> {
     if let Some(local_data) = dirs::data_local_dir() {
         let runtime_dir = local_data.join("download-any").join("runtime");
         if runtime_dir.is_dir() {
@@ -285,8 +309,19 @@ pub fn find_ffmpeg_binary() -> Option<PathBuf> {
             }
         }
     }
-
     None
+}
+
+pub fn find_ffmpeg_binary() -> Option<PathBuf> {
+    find_in_download_any_runtime_or_path(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" })
+}
+
+pub fn find_ytdlp_binary() -> Option<PathBuf> {
+    find_in_download_any_runtime_or_path(if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" })
+}
+
+pub fn find_qjs_binary() -> Option<PathBuf> {
+    find_in_download_any_runtime_or_path(if cfg!(windows) { "qjs.exe" } else { "qjs" })
 }
 
 pub fn find_ffprobe_binary(ffmpeg_path: &Path) -> Option<PathBuf> {

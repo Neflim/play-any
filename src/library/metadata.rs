@@ -346,6 +346,7 @@ pub fn read_track_metadata(path: &Path) -> Option<Track> {
         file_size_bytes: meta.len(),
         modified_unix,
         has_cover,
+        has_custom_cover: false,
         cover_url,
         youtube_id,
         canvas_path: None,

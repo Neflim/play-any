@@ -1,9 +1,16 @@
 use crate::canvas::{VideoIndex, is_video_extension, remove_cached_canvas};
-use crate::config::{AppConfig, detect_download_any, find_ffmpeg_binary, is_download_any_running};
-use crate::library::metadata::{find_cached_cover, is_supported_audio_extension, read_track_metadata};
+use crate::config::{
+    AppConfig, detect_download_any, find_ffmpeg_binary, find_ytdlp_binary, is_download_any_running,
+};
+use crate::library::metadata::{
+    find_cached_cover, is_supported_audio_extension, read_track_metadata,
+};
 use crate::models::{AlbumSummary, ArtistSummary, LibrarySnapshot, Playlist, Track};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -22,6 +29,10 @@ pub struct PersistentLibraryState {
     pub disabled_auto_canvases: HashSet<String>,
     /// Optional metadata overrides edited inside Play Any (title, artist, album).
     pub metadata_overrides: HashMap<String, TrackMetadataOverride>,
+    /// Custom cover image filenames inside `%LOCALAPPDATA%\play-any\custom_art\`.
+    pub playlist_covers: HashMap<String, String>,
+    pub artist_covers: HashMap<String, String>,
+    pub track_custom_covers: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,8 +62,6 @@ impl PersistentLibraryState {
     }
 }
 
-/// Persistent incremental track metadata cache keyed by lowercase file path,
-/// skipping Lofty re-parsing on unchanged files for near-instant startups & rescans.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct TrackMetadataCache {
@@ -60,7 +69,7 @@ struct TrackMetadataCache {
     entries: HashMap<String, Track>,
 }
 
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 
 impl TrackMetadataCache {
     fn load() -> Self {
@@ -198,8 +207,9 @@ impl LibraryStore {
             self.metadata_cache.save();
         }
 
+        let art_dir = AppConfig::custom_art_dir();
+
         for track in &mut tracks {
-            // Apply metadata overrides if any
             if let Some(ov) = self.state.metadata_overrides.get(&track.id) {
                 if let Some(ref t) = ov.title
                     && !t.trim().is_empty()
@@ -218,11 +228,23 @@ impl LibraryStore {
                 }
             }
 
+            // Apply custom track cover if set
+            if let Some(file_name) = self.state.track_custom_covers.get(&track.id)
+                && art_dir.join(file_name).is_file()
+            {
+                let v = file_mtime_secs(&art_dir.join(file_name));
+                track.has_cover = true;
+                track.has_custom_cover = true;
+                track.cover_url = Some(format!("/art/{file_name}?v={v}"));
+            } else {
+                track.has_custom_cover = false;
+            }
+
             track.liked = self.state.liked_track_ids.contains(&track.id);
             track.play_count = self.state.play_counts.get(&track.id).copied().unwrap_or(0);
             track.last_played_unix = self.state.last_played.get(&track.id).copied();
 
-            // Resolve Canvas (manual/trimmed takes priority, then auto-match by YouTube ID or stem)
+            // Resolve Canvas
             if let Some(custom_path) = self.state.custom_canvases.get(&track.id)
                 && Path::new(custom_path).is_file()
             {
@@ -252,7 +274,6 @@ impl LibraryStore {
             }
         }
 
-        // Default order: newest downloaded first
         tracks.sort_by(|a, b| {
             b.modified_unix
                 .cmp(&a.modified_unix)
@@ -290,6 +311,20 @@ impl LibraryStore {
         }
         self.state.save();
         now_liked
+    }
+
+    pub fn set_like_batch(&mut self, track_ids: &[String], liked: bool) {
+        for tid in track_ids {
+            if liked {
+                self.state.liked_track_ids.insert(tid.clone());
+            } else {
+                self.state.liked_track_ids.remove(tid);
+            }
+            if let Some(t) = self.get_track_mut(tid) {
+                t.liked = liked;
+            }
+        }
+        self.state.save();
     }
 
     pub fn record_play(&mut self, track_id: &str) {
@@ -338,6 +373,88 @@ impl LibraryStore {
         self.state.save();
     }
 
+    // ======================= Custom Cover Art (Playlist / Artist / Track) =======================
+
+    pub fn set_playlist_cover(&mut self, playlist_id: &str, source_image: &Path) -> Result<()> {
+        let file_name = copy_into_custom_art(&format!("pl_{playlist_id}"), source_image)?;
+        if let Some(old) = self
+            .state
+            .playlist_covers
+            .insert(playlist_id.to_string(), file_name.clone())
+            && old != file_name
+        {
+            let _ = fs::remove_file(AppConfig::custom_art_dir().join(old));
+        }
+        self.state.save();
+        Ok(())
+    }
+
+    pub fn clear_playlist_cover(&mut self, playlist_id: &str) {
+        if let Some(old) = self.state.playlist_covers.remove(playlist_id) {
+            let _ = fs::remove_file(AppConfig::custom_art_dir().join(old));
+            self.state.save();
+        }
+    }
+
+    pub fn set_artist_cover(&mut self, artist_name: &str, source_image: &Path) -> Result<()> {
+        let key = artist_key(artist_name);
+        let hash = short_hash(&key);
+        let file_name = copy_into_custom_art(&format!("artist_{hash}"), source_image)?;
+        if let Some(old) = self.state.artist_covers.insert(key, file_name.clone())
+            && old != file_name
+        {
+            let _ = fs::remove_file(AppConfig::custom_art_dir().join(old));
+        }
+        self.state.save();
+        Ok(())
+    }
+
+    pub fn clear_artist_cover(&mut self, artist_name: &str) {
+        let key = artist_key(artist_name);
+        if let Some(old) = self.state.artist_covers.remove(&key) {
+            let _ = fs::remove_file(AppConfig::custom_art_dir().join(old));
+            self.state.save();
+        }
+    }
+
+    pub fn set_track_cover(&mut self, track_id: &str, source_image: &Path) -> Result<()> {
+        let file_name = copy_into_custom_art(&format!("track_{track_id}"), source_image)?;
+        let art_path = AppConfig::custom_art_dir().join(&file_name);
+        let v = file_mtime_secs(&art_path);
+        if let Some(old) = self
+            .state
+            .track_custom_covers
+            .insert(track_id.to_string(), file_name.clone())
+            && old != file_name
+        {
+            let _ = fs::remove_file(AppConfig::custom_art_dir().join(old));
+        }
+        if let Some(t) = self.get_track_mut(track_id) {
+            t.has_cover = true;
+            t.has_custom_cover = true;
+            t.cover_url = Some(format!("/art/{file_name}?v={v}"));
+        }
+        self.state.save();
+        Ok(())
+    }
+
+    pub fn clear_track_cover(&mut self, track_id: &str) {
+        if let Some(old) = self.state.track_custom_covers.remove(track_id) {
+            let _ = fs::remove_file(AppConfig::custom_art_dir().join(old));
+        }
+        let has_embedded = find_cached_cover(track_id).is_some();
+        if let Some(t) = self.get_track_mut(track_id) {
+            t.has_custom_cover = false;
+            t.has_cover = has_embedded;
+            t.cover_url = if has_embedded {
+                Some(format!("/cover/{track_id}"))
+            } else {
+                None
+            };
+        }
+        self.state.save();
+    }
+
     pub fn update_track_metadata(
         &mut self,
         track_id: &str,
@@ -373,6 +490,8 @@ impl LibraryStore {
         self.state.save();
     }
 
+    // ======================= Playlists CRUD + Batch + Reorder =======================
+
     pub fn create_playlist(&mut self, name: String, description: String) -> Playlist {
         let id = format!("pl-{}", now_unix_millis());
         let playlist = Playlist {
@@ -381,6 +500,8 @@ impl LibraryStore {
             description: description.trim().to_string(),
             track_ids: Vec::new(),
             created_at_unix: now_unix(),
+            cover_url: None,
+            collage_urls: Vec::new(),
         };
         self.state.playlists.push(playlist.clone());
         self.state.save();
@@ -389,6 +510,9 @@ impl LibraryStore {
 
     pub fn delete_playlist(&mut self, playlist_id: &str) {
         self.state.playlists.retain(|p| p.id != playlist_id);
+        if let Some(old) = self.state.playlist_covers.remove(playlist_id) {
+            let _ = fs::remove_file(AppConfig::custom_art_dir().join(old));
+        }
         self.state.save();
     }
 
@@ -408,26 +532,59 @@ impl LibraryStore {
     }
 
     pub fn add_track_to_playlist(&mut self, playlist_id: &str, track_id: &str) {
+        self.add_tracks_to_playlist(playlist_id, &[track_id.to_string()]);
+    }
+
+    pub fn add_tracks_to_playlist(&mut self, playlist_id: &str, track_ids: &[String]) -> usize {
+        let mut added = 0usize;
         if let Some(p) = self
             .state
             .playlists
             .iter_mut()
             .find(|p| p.id == playlist_id)
-            && !p.track_ids.iter().any(|id| id == track_id)
         {
-            p.track_ids.push(track_id.to_string());
+            for tid in track_ids {
+                if !p.track_ids.iter().any(|id| id == tid) {
+                    p.track_ids.push(tid.clone());
+                    added += 1;
+                }
+            }
+            if added > 0 {
+                self.state.save();
+            }
+        }
+        added
+    }
+
+    pub fn remove_track_from_playlist(&mut self, playlist_id: &str, track_id: &str) {
+        self.remove_tracks_from_playlist(playlist_id, &[track_id.to_string()]);
+    }
+
+    pub fn remove_tracks_from_playlist(&mut self, playlist_id: &str, track_ids: &[String]) {
+        let remove_set: HashSet<&str> = track_ids.iter().map(|s| s.as_str()).collect();
+        if let Some(p) = self
+            .state
+            .playlists
+            .iter_mut()
+            .find(|p| p.id == playlist_id)
+        {
+            p.track_ids.retain(|id| !remove_set.contains(id.as_str()));
             self.state.save();
         }
     }
 
-    pub fn remove_track_from_playlist(&mut self, playlist_id: &str, track_id: &str) {
+    pub fn reorder_playlist_tracks(&mut self, playlist_id: &str, from_idx: usize, to_idx: usize) {
         if let Some(p) = self
             .state
             .playlists
             .iter_mut()
             .find(|p| p.id == playlist_id)
+            && from_idx < p.track_ids.len()
+            && to_idx < p.track_ids.len()
+            && from_idx != to_idx
         {
-            p.track_ids.retain(|id| id != track_id);
+            let item = p.track_ids.remove(from_idx);
+            p.track_ids.insert(to_idx, item);
             self.state.save();
         }
     }
@@ -452,6 +609,7 @@ impl LibraryStore {
 
         let mut artist_map: BTreeMap<String, ArtistAcc> = BTreeMap::new();
         let mut album_map: BTreeMap<(String, String), AlbumAcc> = BTreeMap::new();
+        let art_dir = AppConfig::custom_art_dir();
 
         for t in &self.tracks {
             let a_entry = artist_map.entry(t.artist.clone()).or_default();
@@ -482,12 +640,25 @@ impl LibraryStore {
 
         let mut artists: Vec<ArtistSummary> = artist_map
             .into_iter()
-            .map(|(name, acc)| ArtistSummary {
-                name,
-                track_count: acc.track_count,
-                album_count: acc.albums.len(),
-                cover_url: acc.cover_url,
-                formats: acc.formats.into_iter().collect(),
+            .map(|(name, acc)| {
+                let a_key = artist_key(&name);
+                let (cover_url, has_custom_cover) =
+                    if let Some(fname) = self.state.artist_covers.get(&a_key)
+                        && art_dir.join(fname).is_file()
+                    {
+                        let v = file_mtime_secs(&art_dir.join(fname));
+                        (Some(format!("/art/{fname}?v={v}")), true)
+                    } else {
+                        (acc.cover_url, false)
+                    };
+                ArtistSummary {
+                    name,
+                    track_count: acc.track_count,
+                    album_count: acc.albums.len(),
+                    cover_url,
+                    has_custom_cover,
+                    formats: acc.formats.into_iter().collect(),
+                }
             })
             .collect();
         artists.sort_by(|a, b| {
@@ -515,14 +686,47 @@ impl LibraryStore {
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
 
+        // Hydrate playlists with custom cover OR up-to-4 unique track covers for automatic 2x2 collage!
+        let playlists: Vec<Playlist> = self
+            .state
+            .playlists
+            .iter()
+            .map(|pl| {
+                let mut cloned = pl.clone();
+                if let Some(fname) = self.state.playlist_covers.get(&pl.id)
+                    && art_dir.join(fname).is_file()
+                {
+                    let v = file_mtime_secs(&art_dir.join(fname));
+                    cloned.cover_url = Some(format!("/art/{fname}?v={v}"));
+                } else {
+                    cloned.cover_url = None;
+                }
+                let mut collage = Vec::new();
+                for tid in &pl.track_ids {
+                    if let Some(tr) = self.get_track(tid)
+                        && let Some(ref c) = tr.cover_url
+                        && !collage.iter().any(|existing| existing == c)
+                    {
+                        collage.push(c.clone());
+                        if collage.len() >= 4 {
+                            break;
+                        }
+                    }
+                }
+                cloned.collage_urls = collage;
+                cloned
+            })
+            .collect();
+
         let da = detect_download_any();
         let ffmpeg = find_ffmpeg_binary();
+        let ytdlp = find_ytdlp_binary();
 
         LibrarySnapshot {
             tracks: self.tracks.clone(),
             artists,
             albums,
-            playlists: self.state.playlists.clone(),
+            playlists,
             folders: config.folders.clone(),
             download_any_detected: da.detected,
             download_any_running: da.detected && is_download_any_running(),
@@ -530,11 +734,47 @@ impl LibraryStore {
             download_any_audio_format: da.audio_format,
             preferred_download_any_format: config.preferred_download_any_format.clone(),
             ffmpeg_available: ffmpeg.is_some(),
+            ytdlp_available: ytdlp.is_some() && ffmpeg.is_some(),
             ffmpeg_path: ffmpeg.map(|p| p.to_string_lossy().to_string()),
             media_base_url: media_base_url.to_string(),
             app_version: env!("CARGO_PKG_VERSION").to_string(),
         }
     }
+}
+
+fn copy_into_custom_art(prefix: &str, source_image: &Path) -> Result<String> {
+    if !source_image.is_file() {
+        bail!("La imagen seleccionada no existe: {}", source_image.display());
+    }
+    let ext = source_image
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| "jpg".to_string());
+    if !matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif") {
+        bail!("Formato de imagen no soportado (.{ext}). Usá JPG, PNG, WebP o GIF.");
+    }
+    let dir = AppConfig::custom_art_dir();
+    fs::create_dir_all(&dir).context("No se pudo crear la carpeta de imágenes personalizadas")?;
+    let file_name = format!("{prefix}.{ext}");
+    let dest = dir.join(&file_name);
+    fs::copy(source_image, &dest).context("No se pudo guardar la imagen personalizada")?;
+    Ok(file_name)
+}
+
+fn artist_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+fn short_hash(s: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(s.as_bytes());
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(16);
+    for b in &digest[..8] {
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
 }
 
 fn now_unix() -> u64 {

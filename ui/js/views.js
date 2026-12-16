@@ -24,16 +24,62 @@ function coverOrPlaceholder(coverRel, icon = Icons.music) {
   return `<div class="art-placeholder">${icon}</div>`;
 }
 
-// Shared Spotify-style Track Table Renderer
-function renderTrackTable(tracks, options = {}) {
+export function playlistArtworkHtml(pl) {
+  if (pl.cover_url) {
+    return `<img src="${mediaUrl(pl.cover_url)}" loading="lazy" alt="" />`;
+  }
+  if (pl.collage_urls && pl.collage_urls.length >= 4) {
+    return `
+      <div class="collage-2x2">
+        ${pl.collage_urls
+          .slice(0, 4)
+          .map((u) => `<img src="${mediaUrl(u)}" loading="lazy" alt="" />`)
+          .join("")}
+      </div>
+    `;
+  }
+  if (pl.collage_urls && pl.collage_urls.length > 0) {
+    return `<img src="${mediaUrl(pl.collage_urls[0])}" loading="lazy" alt="" />`;
+  }
+  return `<div class="art-placeholder">${Icons.playlist}</div>`;
+}
+
+function applySorting(tracks) {
+  if (state.sortBy === "default") return tracks;
+  const dir = state.sortDir === "desc" ? -1 : 1;
+  return [...tracks].sort((a, b) => {
+    switch (state.sortBy) {
+      case "title":
+        return a.title.localeCompare(b.title, "es", { sensitivity: "base" }) * dir;
+      case "album":
+        return a.album.localeCompare(b.album, "es", { sensitivity: "base" }) * dir;
+      case "codec":
+        return a.codec.localeCompare(b.codec) * dir;
+      case "duration":
+        return ((a.duration_secs || 0) - (b.duration_secs || 0)) * dir;
+      default:
+        return 0;
+    }
+  });
+}
+
+function sortArrow(col) {
+  if (state.sortBy !== col) return "";
+  return `<span class="sort-arrow">${state.sortDir === "asc" ? "▲" : "▼"}</span>`;
+}
+
+// Shared Spotify-style Track Table Renderer (with Sorting, Multi-Select & Playlist Drag-Reorder)
+function renderTrackTable(rawTracks, options = {}) {
   const { showAlbum = true, playlistId = null } = options;
+  const tracks = applySorting(rawTracks);
+
   if (!tracks.length) {
     return `
       <div class="empty-state">
         <div class="empty-icon">${Icons.music}</div>
         <div class="empty-title">No hay canciones para mostrar</div>
         <div class="empty-desc">
-          Probá limpiando los filtros o descargá música en <b>Opus</b> o <b>FLAC</b> con Download Any en tus carpetas configuradas.
+          Probá limpiando los filtros o descargá música en <b>Opus</b> o <b>FLAC</b> con Download Any.
         </div>
       </div>
     `;
@@ -41,19 +87,28 @@ function renderTrackTable(tracks, options = {}) {
 
   const activeId = state.playback.track_id;
   const isPlaying = state.playback.is_playing;
+  const canDragReorder = Boolean(playlistId) && state.sortBy === "default" && !state.searchQuery.trim() && state.formatFilter === "ALL";
+  const showCheckboxes = state.selectMode || state.selectedTrackIds.size > 0;
 
   const rows = tracks
     .map((t, idx) => {
       const isActive = t.id === activeId;
+      const isSelected = state.selectedTrackIds.has(t.id);
       return `
         <div
-          class="track-row ${isActive ? "active" : ""} ${isActive && !isPlaying ? "paused" : ""}"
+          class="track-row ${isActive ? "active" : ""} ${isActive && !isPlaying ? "paused" : ""} ${isSelected ? "selected" : ""}"
           data-track-row="${t.id}"
+          data-row-idx="${idx}"
           data-playlist-ctx="${playlistId || ""}"
+          ${canDragReorder ? `draggable="true" data-pl-drag-idx="${idx}"` : ""}
         >
           <div class="track-idx">
-            <span class="idx-num">${isActive && isPlaying ? eqBarsHtml() : idx + 1}</span>
-            <span class="idx-play">${isActive && isPlaying ? Icons.pause : Icons.play}</span>
+            ${
+              showCheckboxes
+                ? `<span class="select-check ${isSelected ? "checked" : ""}" data-select-box="${t.id}">${isSelected ? Icons.check : ""}</span>`
+                : `<span class="idx-num">${isActive && isPlaying ? eqBarsHtml() : idx + 1}</span>
+                   <span class="idx-play">${isActive && isPlaying ? Icons.pause : Icons.play}</span>`
+            }
           </div>
 
           <div class="track-main">
@@ -99,13 +154,29 @@ function renderTrackTable(tracks, options = {}) {
 
   return `
     <div class="track-table-head">
-      <div style="text-align:center;">#</div>
-      <div>Título</div>
-      <div class="hide-narrow">${showAlbum ? "Álbum" : ""}</div>
-      <div>Formato</div>
-      <div class="col-right" title="Duración">${Icons.clock.replace("<svg ", '<svg style="width:14px;height:14px;" ')}</div>
+      <div style="text-align:center;">
+        <button class="sort-col ${state.sortBy === "default" ? "active" : ""}" data-sort-col="default" title="Orden original">#</button>
+      </div>
+      <div>
+        <button class="sort-col ${state.sortBy === "title" ? "active" : ""}" data-sort-col="title">Título ${sortArrow("title")}</button>
+      </div>
+      <div class="hide-narrow">
+        ${
+          showAlbum
+            ? `<button class="sort-col ${state.sortBy === "album" ? "active" : ""}" data-sort-col="album">Álbum ${sortArrow("album")}</button>`
+            : ""
+        }
+      </div>
+      <div>
+        <button class="sort-col ${state.sortBy === "codec" ? "active" : ""}" data-sort-col="codec">Formato ${sortArrow("codec")}</button>
+      </div>
+      <div class="col-right">
+        <button class="sort-col ${state.sortBy === "duration" ? "active" : ""}" data-sort-col="duration" title="Ordenar por duración">
+          ${Icons.clock.replace("<svg ", '<svg style="width:14px;height:14px;" ')} ${sortArrow("duration")}
+        </button>
+      </div>
     </div>
-    <div class="track-list" data-track-queue="${tracks.map((t) => t.id).join(",")}">
+    <div class="track-list" data-track-queue="${tracks.map((t) => t.id).join(",")}" data-playlist-reorder="${canDragReorder ? playlistId : ""}">
       ${rows}
     </div>
   `;
@@ -116,7 +187,6 @@ function renderHomeView() {
   const allTracks = state.library.tracks;
   const filtered = getFilteredTracks(allTracks);
 
-  // Empty library onboarding (2x1 with Download Any)
   if (!allTracks.length) {
     return `
       <div class="greeting-row">
@@ -139,8 +209,8 @@ function renderHomeView() {
         <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-top:6px;">
           <button class="btn-primary" id="empty-add-folder">${Icons.folder}<span>Agregar carpeta de música</span></button>
           ${
-            state.library.download_any_detected && state.library.download_any_audio_format !== "Opus"
-              ? `<button class="btn-secondary" id="empty-switch-opus">${Icons.sparkles}<span>Configurar Download Any en Opus</span></button>`
+            state.library.ytdlp_available
+              ? `<button class="btn-secondary" id="empty-quick-dl">${Icons.download}<span>Descargar canción ahora</span></button>`
               : ""
           }
         </div>
@@ -148,7 +218,6 @@ function renderHomeView() {
     `;
   }
 
-  // Smart recommendation banner when Download Any is still on MP3 and user hasn't picked Opus/Flac yet
   const activeDaFmt =
     state.library.preferred_download_any_format || state.library.download_any_audio_format;
   const showOpusBanner =
@@ -161,7 +230,6 @@ function renderHomeView() {
   const opusCount = allTracks.filter((t) => t.codec === "OPUS").length;
   const flacCount = allTracks.filter((t) => t.codec === "FLAC").length;
 
-  // Spotify-style 6 quick-access tiles (Liked + 5 recent/most played tracks)
   const quickTracks = filtered.slice(0, 5);
   const quickCardsHtml = `
     <div class="quick-card" data-nav-target="liked">
@@ -233,11 +301,7 @@ function renderHomeView() {
             <div class="media-card ${isCurrent && state.playback.is_playing ? "is-playing" : ""}" data-card-play="${t.id}" data-ctx-track="${t.id}">
               <div class="card-art-wrap">
                 ${coverOrPlaceholder(t.cover_url)}
-                ${
-                  t.canvas_url
-                    ? `<span class="card-canvas-chip">${Icons.canvas}CANVAS</span>`
-                    : ""
-                }
+                ${t.canvas_url ? `<span class="card-canvas-chip">${Icons.canvas}CANVAS</span>` : ""}
                 <button class="card-more-btn" data-card-menu="${t.id}" title="Opciones / Añadir a playlist">
                   ${Icons.more}
                 </button>
@@ -312,7 +376,7 @@ function renderHomeView() {
   `;
 }
 
-// Renders the "Escuchadas recientemente" quick-add panel at the bottom of a Playlist
+// ======================= PLAYLIST SUGGESTIONS =======================
 function renderPlaylistSuggestions(playlist) {
   const inPlaylist = new Set(playlist.track_ids);
   const candidates = state.library.tracks.filter((t) => !inPlaylist.has(t.id));
@@ -370,14 +434,46 @@ function renderPlaylistSuggestions(playlist) {
 }
 
 // ======================= SONGS / LIKED / PLAYLIST / ARTIST / ALBUM DETAIL =======================
-function renderCollectionView({ kicker, title, subtitle, coverUrl, isRound, isLikedHero, tracks, playlist = null }) {
+function renderCollectionView({
+  kicker,
+  title,
+  subtitle,
+  coverUrl,
+  isRound,
+  isLikedHero,
+  tracks,
+  playlist = null,
+  artistSummary = null,
+}) {
   const totalDur = tracks.reduce((acc, t) => acc + (t.duration_secs || 0), 0);
   const trackIdsStr = tracks.map((t) => t.id).join(",");
+  const canEditCover = Boolean(playlist) || Boolean(artistSummary);
+
+  const heroArtInner = isLikedHero
+    ? Icons.heartFilled
+    : playlist
+      ? playlistArtworkHtml(playlist)
+      : coverOrPlaceholder(coverUrl, isRound ? Icons.artist : Icons.music);
+
+  const hasCustomCover = playlist
+    ? Boolean(playlist.cover_url)
+    : artistSummary
+      ? Boolean(artistSummary.has_custom_cover)
+      : false;
 
   return `
     <div class="hero-header">
-      <div class="hero-cover ${isRound ? "round" : ""} ${isLikedHero ? "liked-grad" : ""}">
-        ${isLikedHero ? Icons.heartFilled : coverOrPlaceholder(coverUrl, isRound ? Icons.artist : Icons.music)}
+      <div
+        class="hero-cover ${isRound ? "round" : ""} ${isLikedHero ? "liked-grad" : ""} ${canEditCover ? "editable" : ""}"
+        ${playlist ? `data-pick-pl-cover="${playlist.id}"` : artistSummary ? `data-pick-artist-cover="${escapeHtml(artistSummary.name)}"` : ""}
+        ${canEditCover ? `title="Clic para cambiar la foto"` : ""}
+      >
+        ${heroArtInner}
+        ${
+          canEditCover
+            ? `<div class="cover-edit-overlay">${Icons.camera}<span>Cambiar foto</span></div>`
+            : ""
+        }
       </div>
       <div class="hero-meta">
         <span class="hero-kicker">${escapeHtml(kicker)}</span>
@@ -393,7 +489,7 @@ function renderCollectionView({ kicker, title, subtitle, coverUrl, isRound, isLi
       </div>
     </div>
 
-    <div class="hero-actions">
+    <div class="hero-actions" style="flex-wrap:wrap;">
       <button class="big-play-btn" data-play-list="${trackIdsStr}" title="Reproducir todo" ${tracks.length ? "" : "disabled"}>
         ${Icons.play}
       </button>
@@ -402,10 +498,31 @@ function renderCollectionView({ kicker, title, subtitle, coverUrl, isRound, isLi
         <span>Aleatorio</span>
       </button>
       ${
+        tracks.length
+          ? `
+        <button class="btn-ghost ${state.selectMode ? "active" : ""}" id="btn-toggle-select-mode" style="${state.selectMode ? "border-color:var(--accent);color:var(--accent);" : ""}">
+          ${Icons.checkSquare}
+          <span>${state.selectMode ? "Listo" : "Seleccionar varias"}</span>
+        </button>
+      `
+          : ""
+      }
+      ${
         playlist
           ? `
+        <button class="btn-secondary" data-open-multi-add="${playlist.id}">${Icons.plus}<span>Agregar canciones</span></button>
+        <button class="btn-ghost" data-pick-pl-cover="${playlist.id}">${Icons.camera}<span>Foto</span></button>
+        ${hasCustomCover ? `<button class="btn-ghost" data-clear-pl-cover="${playlist.id}">Quitar foto</button>` : ""}
         <button class="btn-ghost" data-edit-playlist="${playlist.id}">${Icons.edit}<span>Editar</span></button>
         <button class="btn-ghost" data-delete-playlist="${playlist.id}" style="color:var(--danger);">${Icons.trash}<span>Eliminar</span></button>
+      `
+          : ""
+      }
+      ${
+        artistSummary
+          ? `
+        <button class="btn-ghost" data-pick-artist-cover="${escapeHtml(artistSummary.name)}">${Icons.camera}<span>Cambiar foto</span></button>
+        ${hasCustomCover ? `<button class="btn-ghost" data-clear-artist-cover="${escapeHtml(artistSummary.name)}">Restaurar foto</button>` : ""}
       `
           : ""
       }
@@ -413,6 +530,154 @@ function renderCollectionView({ kicker, title, subtitle, coverUrl, isRound, isLi
 
     ${renderTrackTable(tracks, { showAlbum: kicker !== "Álbum", playlistId: playlist?.id || null })}
     ${playlist ? renderPlaylistSuggestions(playlist) : ""}
+  `;
+}
+
+// ======================= STATS / TU RESUMEN VIEW =======================
+function renderStatsView() {
+  const tracks = state.library.tracks;
+  const totalPlays = tracks.reduce((sum, t) => sum + (t.play_count || 0), 0);
+  const totalDur = tracks.reduce((sum, t) => sum + (t.duration_secs || 0), 0);
+  const opusCount = tracks.filter((t) => t.codec === "OPUS").length;
+  const flacCount = tracks.filter((t) => t.codec === "FLAC").length;
+  const canvasCount = tracks.filter((t) => Boolean(t.canvas_url)).length;
+
+  const topTracks = [...tracks]
+    .filter((t) => (t.play_count || 0) > 0)
+    .sort((a, b) => b.play_count - a.play_count || (b.last_played_unix || 0) - (a.last_played_unix || 0))
+    .slice(0, 10);
+
+  const artistPlayMap = new Map();
+  for (const t of tracks) {
+    if (!t.play_count) continue;
+    const prev = artistPlayMap.get(t.artist) || { name: t.artist, plays: 0, cover: null };
+    prev.plays += t.play_count;
+    if (!prev.cover) {
+      const aSum = state.library.artists.find((a) => a.name === t.artist);
+      prev.cover = aSum?.cover_url || t.cover_url || null;
+    }
+    artistPlayMap.set(t.artist, prev);
+  }
+  const topArtists = [...artistPlayMap.values()]
+    .sort((a, b) => b.plays - a.plays)
+    .slice(0, 8);
+
+  const recentPlayed = [...tracks]
+    .filter((t) => (t.last_played_unix || 0) > 0)
+    .sort((a, b) => (b.last_played_unix || 0) - (a.last_played_unix || 0))
+    .slice(0, 8);
+
+  return `
+    <div class="greeting-row">
+      <div>
+        <h1 class="greeting-title">Tu Resumen</h1>
+        <p class="greeting-sub">Estadísticas locales de tu escucha en Play Any (100% privadas en tu PC)</p>
+      </div>
+      ${
+        topTracks.length
+          ? `<button class="btn-primary" data-play-list="${topTracks.map((t) => t.id).join(",")}">${Icons.play}<span>Reproducir mi Top</span></button>`
+          : ""
+      }
+    </div>
+
+    <div class="stats-kpi-grid">
+      <div class="kpi-card">
+        <span class="kpi-label">Reproducciones</span>
+        <span class="kpi-value" style="color:var(--accent);">${totalPlays}</span>
+        <span class="kpi-sub">Total acumuladas</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Tu Biblioteca</span>
+        <span class="kpi-value">${tracks.length}</span>
+        <span class="kpi-sub">${formatTotalDuration(totalDur)} de música</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Alta Calidad</span>
+        <span class="kpi-value">${opusCount + flacCount}</span>
+        <span class="kpi-sub">${opusCount} OPUS · ${flacCount} FLAC</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Con Canvas</span>
+        <span class="kpi-value">${canvasCount}</span>
+        <span class="kpi-sub">Loops visuales activos</span>
+      </div>
+    </div>
+
+    ${
+      topTracks.length
+        ? `
+      <div class="stats-two-col">
+        <div class="settings-card">
+          <h3>${Icons.stats} Top canciones más escuchadas</h3>
+          <div style="display:flex;flex-direction:column;gap:4px;">
+            ${topTracks
+              .map(
+                (t, i) => `
+              <div class="suggestion-row" style="cursor:pointer;" data-quick-play="${t.id}" data-ctx-track="${t.id}">
+                <span style="width:22px;text-align:center;font-weight:800;color:${i < 3 ? "var(--accent)" : "var(--text-muted)"};">${i + 1}</span>
+                <div class="track-thumb" style="width:38px;height:38px;">${coverOrPlaceholder(t.cover_url)}</div>
+                <div class="track-text" style="flex:1;">
+                  <div class="track-title" style="font-size:13.5px;">${escapeHtml(t.title)}</div>
+                  <div class="track-artist">${escapeHtml(t.artist)}</div>
+                </div>
+                <span class="codec-badge ${codecClass(t.codec)}">${t.play_count}x</span>
+              </div>
+            `
+              )
+              .join("")}
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:16px;">
+          <div class="settings-card">
+            <h3>${Icons.artist} Artistas más escuchados</h3>
+            <div style="display:flex;flex-direction:column;gap:4px;">
+              ${topArtists
+                .map(
+                  (a, i) => `
+                <div class="suggestion-row" style="cursor:pointer;" data-open-artist="${escapeHtml(a.name)}">
+                  <span style="width:22px;text-align:center;font-weight:800;color:${i < 3 ? "var(--accent)" : "var(--text-muted)"};">${i + 1}</span>
+                  <div class="track-thumb" style="width:38px;height:38px;border-radius:50%;">${coverOrPlaceholder(a.cover, Icons.artist)}</div>
+                  <div class="track-text" style="flex:1;">
+                    <div class="track-title" style="font-size:13.5px;">${escapeHtml(a.name)}</div>
+                    <div class="track-artist">${a.plays} ${a.plays === 1 ? "reproducción" : "reproducciones"}</div>
+                  </div>
+                </div>
+              `
+                )
+                .join("")}
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <h3>${Icons.clock} Historial reciente</h3>
+            <div style="display:flex;flex-direction:column;gap:4px;">
+              ${recentPlayed
+                .map(
+                  (t) => `
+                <div class="suggestion-row" style="cursor:pointer;" data-quick-play="${t.id}" data-ctx-track="${t.id}">
+                  <div class="track-thumb" style="width:34px;height:34px;">${coverOrPlaceholder(t.cover_url)}</div>
+                  <div class="track-text" style="flex:1;">
+                    <div class="track-title" style="font-size:13px;">${escapeHtml(t.title)}</div>
+                    <div class="track-artist">${escapeHtml(t.artist)}</div>
+                  </div>
+                </div>
+              `
+                )
+                .join("")}
+            </div>
+          </div>
+        </div>
+      </div>
+    `
+        : `
+      <div class="empty-state">
+        <div class="empty-icon">${Icons.stats}</div>
+        <div class="empty-title">Todavía no hay historial suficiente</div>
+        <div class="empty-desc">Escuchá algunas canciones y acá va a aparecer tu Top personal de temas y artistas más repetidos.</div>
+      </div>
+    `
+    }
   `;
 }
 
@@ -542,18 +807,59 @@ function renderSettingsView() {
     <div class="greeting-row">
       <div>
         <h1 class="greeting-title">Configuración</h1>
-        <p class="greeting-sub">Apariencia, actualizaciones automáticas, carpetas de música e integración con Download Any</p>
+        <p class="greeting-sub">Audio, apariencia, actualizaciones automáticas, escritorio y carpetas de música</p>
       </div>
     </div>
 
     <div class="settings-grid">
+      <!-- AUDIO & ESCRITORIO -->
+      <div class="settings-card">
+        <h3>${Icons.sliders} Audio y Escritorio</h3>
+        <p class="settings-desc">
+          Ajustá el ecualizador de 10 bandas, la normalización de volumen, el crossfade y el comportamiento en segundo plano.
+        </p>
+
+        <div class="spec-grid">
+          <div class="spec-item">
+            <div class="spec-label">Ecualizador</div>
+            <div class="spec-val" style="color:${cfg.eq_enabled ? "var(--accent)" : "var(--text-secondary)"};">
+              ${cfg.eq_enabled ? `Activo (${escapeHtml(cfg.eq_preset)})` : "Desactivado"}
+            </div>
+          </div>
+          <div class="spec-item">
+            <div class="spec-label">Crossfade</div>
+            <div class="spec-val">${cfg.crossfade_secs > 0 ? `${cfg.crossfade_secs} s` : "Off"}</div>
+          </div>
+        </div>
+
+        <div>
+          <button class="btn-primary" id="settings-open-eq">${Icons.sliders}<span>Abrir Ecualizador y Audio</span></button>
+        </div>
+
+        <div class="toggle-row">
+          <div>
+            <div style="font-size:13px;font-weight:700;">Discord Rich Presence</div>
+            <div style="font-size:12px;color:var(--text-secondary);">Muestra lo que estás escuchando en Play Any en tu perfil de Discord.</div>
+          </div>
+          <button id="toggle-discord-rpc" class="switch ${cfg.discord_rpc_enabled ? "on" : ""}" role="switch"></button>
+        </div>
+
+        <div class="toggle-row">
+          <div>
+            <div style="font-size:13px;font-weight:700;">Minimizar a la bandeja al cerrar</div>
+            <div style="font-size:12px;color:var(--text-secondary);">Al cerrar la ventana sigue sonando junto al reloj de Windows (System Tray).</div>
+          </div>
+          <button id="toggle-minimize-tray" class="switch ${cfg.minimize_to_tray ? "on" : ""}" role="switch"></button>
+        </div>
+      </div>
+
       <!-- ACTUALIZACIONES -->
       <div class="settings-card">
         <h3>${Icons.download} Actualizaciones de Play Any</h3>
         <div class="spec-grid">
           <div class="spec-item">
             <div class="spec-label">Versión instalada</div>
-            <div class="spec-val">v${escapeHtml(lib.app_version || "0.2.0")}</div>
+            <div class="spec-val">v${escapeHtml(lib.app_version || "0.3.0")}</div>
           </div>
           <div class="spec-item">
             <div class="spec-label">Estado</div>
@@ -629,7 +935,7 @@ function renderSettingsView() {
       <div class="settings-card">
         <h3>${Icons.palette} Estilo de interfaz</h3>
         <p class="settings-desc">
-          Probá distintos formatos visuales y distribuciones en tiempo real para elegir cómo querés que se vea Play Any.
+          Probá distintos estilos visuales en tiempo real (en v0.5 separaremos gamas de colores y layouts completamente independientes).
         </p>
 
         <div class="theme-grid">
@@ -666,9 +972,9 @@ function renderSettingsView() {
             <div class="spec-val">${escapeHtml(effectiveFmt)}</div>
           </div>
           <div class="spec-item">
-            <div class="spec-label">FFmpeg Canvas</div>
-            <div class="spec-val" style="color:${lib.ffmpeg_available ? "var(--accent)" : "var(--gold)"};">
-              ${lib.ffmpeg_available ? "Listo (Download Any)" : "No encontrado"}
+            <div class="spec-label">Motor yt-dlp + FFmpeg</div>
+            <div class="spec-val" style="color:${lib.ytdlp_available ? "var(--accent)" : "var(--gold)"};">
+              ${lib.ytdlp_available ? "Listo (Descarga rápida)" : lib.ffmpeg_available ? "Solo FFmpeg" : "No encontrado"}
             </div>
           </div>
         </div>
@@ -693,7 +999,7 @@ function renderSettingsView() {
           ${
             lib.download_any_running
               ? `<div class="notice-box">
-                  <b>Download Any está abierto ahora:</b> como esa app solo lee su configuración al abrirse, cerrala y volvela a abrir después de cambiar el formato para que tome <b>${escapeHtml(effectiveFmt)}</b> y no lo sobreescriba al cerrarse.
+                  <b>Download Any está abierto ahora:</b> cerralo y volvelo a abrir después de cambiar el formato para que tome <b>${escapeHtml(effectiveFmt)}</b>.
                 </div>`
               : diskFmt && lib.preferred_download_any_format && diskFmt !== lib.preferred_download_any_format
                 ? `<div class="notice-box">
@@ -726,7 +1032,7 @@ function renderSettingsView() {
       <div class="settings-card">
         <h3>${Icons.folder} Carpetas de tu biblioteca</h3>
         <p class="settings-desc">
-          Play Any escanea estas carpetas (y subcarpetas) buscando <b>.opus</b>, <b>.flac</b>, .m4a, .mp3 y .wav, y actualiza la app en vivo cuando llegan archivos nuevos.
+          Play Any escanea estas carpetas (y subcarpetas) buscando <b>.opus</b>, <b>.flac</b>, .m4a, .mp3 y .wav, con caché incremental instantánea.
         </p>
 
         <div class="folder-list">
@@ -769,7 +1075,7 @@ export function renderMainView(container, callbacks) {
     html = renderCollectionView({
       kicker: "Tu biblioteca",
       title: "Todas las canciones",
-      subtitle: "Ordenadas desde lo más reciente descargado · Motor Rust nativo para Opus y FLAC",
+      subtitle: "Ordenadas desde lo más reciente · Usá Ctrl+Clic, Shift+Clic o Seleccionar varias para armar playlists rápido",
       coverUrl: tracks.find((t) => t.cover_url)?.cover_url || null,
       tracks,
     });
@@ -788,13 +1094,19 @@ export function renderMainView(container, callbacks) {
     const artistTracks = getFilteredTracks(
       state.library.tracks.filter((t) => t.artist === param)
     );
+    const artistSummary = state.library.artists.find((a) => a.name === param) || {
+      name: param || "Artista",
+      cover_url: artistTracks.find((t) => t.cover_url)?.cover_url || null,
+      has_custom_cover: false,
+    };
     html = renderCollectionView({
       kicker: "Artista",
-      title: param || "Artista",
+      title: artistSummary.name,
       subtitle: `${new Set(artistTracks.map((t) => t.album)).size} álbumes en tu biblioteca`,
-      coverUrl: artistTracks.find((t) => t.cover_url)?.cover_url || null,
+      coverUrl: artistSummary.cover_url,
       isRound: true,
       tracks: artistTracks,
+      artistSummary,
     });
   } else if (type === "albums") {
     html = renderAlbumsView();
@@ -826,12 +1138,14 @@ export function renderMainView(container, callbacks) {
       html = renderCollectionView({
         kicker: "Playlist",
         title: pl.name,
-        subtitle: pl.description || "Playlist personalizada en Play Any",
-        coverUrl: plTracks.find((t) => t.cover_url)?.cover_url || null,
+        subtitle: pl.description || "Arrastrá canciones para cambiar el orden · Clic en la portada para personalizarla",
+        coverUrl: pl.cover_url || plTracks.find((t) => t.cover_url)?.cover_url || null,
         tracks: plTracks,
         playlist: pl,
       });
     }
+  } else if (type === "stats") {
+    html = renderStatsView();
   } else if (type === "settings") {
     html = renderSettingsView();
   }
@@ -841,7 +1155,6 @@ export function renderMainView(container, callbacks) {
 }
 
 function bindMainViewEvents(container, callbacks) {
-  // Navigation links inside content
   container.querySelectorAll("[data-nav-target]").forEach((el) => {
     el.addEventListener("click", (e) => {
       if (e.target.closest("button[data-play-list]")) return;
@@ -849,20 +1162,53 @@ function bindMainViewEvents(container, callbacks) {
     });
   });
 
-  // Track rows (click to play, click artist/album/like/menu)
+  // Sortable columns
+  container.querySelectorAll("[data-sort-col]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      callbacks.toggleSort(btn.dataset.sortCol);
+    });
+  });
+
+  // Multi-select mode toggle
+  container.querySelector("#btn-toggle-select-mode")?.addEventListener("click", () => {
+    callbacks.toggleSelectMode();
+  });
+
+  // Track rows (play, multi-select via Ctrl/Shift/SelectMode, right-click menu)
   container.querySelectorAll("[data-track-row]").forEach((row) => {
     row.addEventListener("click", (e) => {
-      if (e.target.closest("[data-like-track]") || e.target.closest("[data-track-menu]") || e.target.closest("[data-open-artist]") || e.target.closest("[data-open-album]")) {
+      if (
+        e.target.closest("[data-like-track]") ||
+        e.target.closest("[data-track-menu]") ||
+        e.target.closest("[data-open-artist]") ||
+        e.target.closest("[data-open-album]")
+      ) {
         return;
       }
       const trackId = row.dataset.trackRow;
+      const listEl = row.closest("[data-track-queue]");
+      const visibleIds = listEl ? listEl.dataset.trackQueue.split(",").filter(Boolean) : [];
+
+      if (
+        state.selectMode ||
+        state.selectedTrackIds.size > 0 ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.shiftKey ||
+        e.target.closest("[data-select-box]")
+      ) {
+        callbacks.handleTrackSelect(trackId, visibleIds, {
+          shiftKey: e.shiftKey,
+          ctrlKey: e.ctrlKey || e.metaKey || state.selectMode || state.selectedTrackIds.size > 0,
+        });
+        return;
+      }
+
       if (trackId === state.playback.track_id) {
         callbacks.togglePlayPause();
         return;
       }
-      const listEl = row.closest("[data-track-queue]");
-      const queueIds = listEl ? listEl.dataset.trackQueue.split(",").filter(Boolean) : null;
-      callbacks.playTrack(trackId, queueIds);
+      callbacks.playTrack(trackId, visibleIds);
     });
 
     row.addEventListener("contextmenu", (e) => {
@@ -870,6 +1216,44 @@ function bindMainViewEvents(container, callbacks) {
       callbacks.openTrackContextMenu(row.dataset.trackRow, e.clientX, e.clientY, row.dataset.playlistCtx || null);
     });
   });
+
+  // Drag & Drop playlist track reordering
+  const reorderList = container.querySelector("[data-playlist-reorder]");
+  const reorderPlId = reorderList?.dataset.playlistReorder;
+  if (reorderPlId) {
+    let dragFromIdx = null;
+    reorderList.querySelectorAll("[data-pl-drag-idx]").forEach((row) => {
+      row.addEventListener("dragstart", () => {
+        dragFromIdx = Number(row.dataset.plDragIdx);
+        row.classList.add("dragging");
+      });
+      row.addEventListener("dragend", () => {
+        row.classList.remove("dragging");
+        reorderList.querySelectorAll(".drag-over-top,.drag-over-bottom").forEach((n) => {
+          n.classList.remove("drag-over-top", "drag-over-bottom");
+        });
+      });
+      row.addEventListener("dragover", (e) => {
+        if (dragFromIdx === null) return;
+        e.preventDefault();
+        const targetIdx = Number(row.dataset.plDragIdx);
+        row.classList.toggle("drag-over-top", targetIdx < dragFromIdx);
+        row.classList.toggle("drag-over-bottom", targetIdx > dragFromIdx);
+      });
+      row.addEventListener("dragleave", () => {
+        row.classList.remove("drag-over-top", "drag-over-bottom");
+      });
+      row.addEventListener("drop", (e) => {
+        e.preventDefault();
+        const targetIdx = Number(row.dataset.plDragIdx);
+        row.classList.remove("drag-over-top", "drag-over-bottom");
+        if (dragFromIdx !== null && dragFromIdx !== targetIdx) {
+          callbacks.reorderPlaylist(reorderPlId, dragFromIdx, targetIdx);
+        }
+        dragFromIdx = null;
+      });
+    });
+  }
 
   container.querySelectorAll("[data-like-track]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
@@ -902,13 +1286,13 @@ function bindMainViewEvents(container, callbacks) {
     });
   });
 
-  // Right-click & hover `...` button on Home cards and Playlist suggestions
   container.querySelectorAll("[data-ctx-track]").forEach((el) => {
     el.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       callbacks.openTrackContextMenu(el.dataset.ctxTrack, e.clientX, e.clientY, null);
     });
   });
+
   container.querySelectorAll("[data-card-menu]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -917,12 +1301,28 @@ function bindMainViewEvents(container, callbacks) {
     });
   });
 
-  // Quick-add suggested recently played track straight into the open playlist
   container.querySelectorAll("[data-quick-add-pl]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       callbacks.addTrackToPlaylist(btn.dataset.quickAddPl, btn.dataset.quickAddTrack);
     });
+  });
+
+  // Custom cover pickers & multi-add modal
+  container.querySelectorAll("[data-pick-pl-cover]").forEach((el) => {
+    el.addEventListener("click", () => callbacks.pickPlaylistCover(el.dataset.pickPlCover));
+  });
+  container.querySelectorAll("[data-clear-pl-cover]").forEach((el) => {
+    el.addEventListener("click", () => callbacks.clearPlaylistCover(el.dataset.clearPlCover));
+  });
+  container.querySelectorAll("[data-pick-artist-cover]").forEach((el) => {
+    el.addEventListener("click", () => callbacks.pickArtistCover(el.dataset.pickArtistCover));
+  });
+  container.querySelectorAll("[data-clear-artist-cover]").forEach((el) => {
+    el.addEventListener("click", () => callbacks.clearArtistCover(el.dataset.clearArtistCover));
+  });
+  container.querySelectorAll("[data-open-multi-add]").forEach((btn) => {
+    btn.addEventListener("click", () => callbacks.openMultiAdd(btn.dataset.openMultiAdd));
   });
 
   // Artist / Album open & play
@@ -933,7 +1333,6 @@ function bindMainViewEvents(container, callbacks) {
       callbacks.navigateTo("artist", el.dataset.openArtist);
     });
   });
-
   container.querySelectorAll("[data-play-artist]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -941,7 +1340,6 @@ function bindMainViewEvents(container, callbacks) {
       if (tracks.length) callbacks.playTrack(tracks[0].id, tracks.map((t) => t.id));
     });
   });
-
   container.querySelectorAll("[data-open-album]").forEach((el) => {
     el.addEventListener("click", (e) => {
       if (e.target.closest("[data-play-album]")) return;
@@ -949,7 +1347,6 @@ function bindMainViewEvents(container, callbacks) {
       callbacks.navigateTo("album", el.dataset.openAlbum);
     });
   });
-
   container.querySelectorAll("[data-play-album]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -961,7 +1358,7 @@ function bindMainViewEvents(container, callbacks) {
     });
   });
 
-  // Play / Shuffle collection buttons
+  // Collection play / shuffle
   container.querySelectorAll("[data-play-list]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -969,7 +1366,6 @@ function bindMainViewEvents(container, callbacks) {
       if (ids.length) callbacks.playTrack(ids[0], ids);
     });
   });
-
   container.querySelectorAll("[data-shuffle-list]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const ids = btn.dataset.shuffleList.split(",").filter(Boolean);
@@ -987,12 +1383,13 @@ function bindMainViewEvents(container, callbacks) {
     btn.addEventListener("click", () => callbacks.deletePlaylist(btn.dataset.deletePlaylist));
   });
 
-  // Home / Settings specific buttons
+  // Home / Settings controls
   container.querySelector("#empty-add-folder")?.addEventListener("click", () => callbacks.addFolder());
+  container.querySelector("#empty-quick-dl")?.addEventListener("click", () => callbacks.openQuickDownload());
   container.querySelector("#settings-add-folder")?.addEventListener("click", () => callbacks.addFolder());
   container.querySelector("#settings-rescan")?.addEventListener("click", () => callbacks.rescanLibrary());
+  container.querySelector("#settings-open-eq")?.addEventListener("click", () => callbacks.openEqModal());
   container.querySelector("#banner-switch-opus")?.addEventListener("click", () => callbacks.setDownloadAnyFormat("Opus"));
-  container.querySelector("#empty-switch-opus")?.addEventListener("click", () => callbacks.setDownloadAnyFormat("Opus"));
 
   container.querySelectorAll("[data-set-da-fmt]").forEach((btn) => {
     btn.addEventListener("click", () => callbacks.setDownloadAnyFormat(btn.dataset.setDaFmt));
@@ -1009,17 +1406,17 @@ function bindMainViewEvents(container, callbacks) {
   container.querySelector("#toggle-auto-updates")?.addEventListener("click", () => {
     callbacks.updatePreferences({ auto_check_updates: !state.config.auto_check_updates });
   });
+  container.querySelector("#toggle-discord-rpc")?.addEventListener("click", () => {
+    callbacks.updatePreferences({ discord_rpc_enabled: !state.config.discord_rpc_enabled });
+  });
+  container.querySelector("#toggle-minimize-tray")?.addEventListener("click", () => {
+    callbacks.updatePreferences({ minimize_to_tray: !state.config.minimize_to_tray });
+  });
   container.querySelectorAll("[data-select-theme]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      callbacks.selectTheme(btn.dataset.selectTheme);
-    });
+    btn.addEventListener("click", () => callbacks.selectTheme(btn.dataset.selectTheme));
   });
-  container.querySelector("#settings-check-updates")?.addEventListener("click", () => {
-    callbacks.checkUpdates(false);
-  });
-  container.querySelector("#settings-install-update")?.addEventListener("click", () => {
-    callbacks.installUpdate();
-  });
+  container.querySelector("#settings-check-updates")?.addEventListener("click", () => callbacks.checkUpdates(false));
+  container.querySelector("#settings-install-update")?.addEventListener("click", () => callbacks.installUpdate());
   container.querySelector("#settings-open-release")?.addEventListener("click", () => {
     if (state.updateInfo?.release_url) callbacks.openExternalUrl(state.updateInfo.release_url);
   });

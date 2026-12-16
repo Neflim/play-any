@@ -1,22 +1,27 @@
 pub mod audio;
 pub mod canvas;
 pub mod config;
+pub mod discord_rpc;
+pub mod downloader;
 pub mod library;
 pub mod media_keys;
 pub mod models;
 pub mod updater;
 
+use crate::audio::engine::EngineInitOptions;
 use crate::audio::AudioEngine;
 use crate::canvas::{attach_canvas_direct, probe_video, trim_canvas_clip};
 use crate::config::{
     AppConfig, detect_download_any, push_unique_dir, set_download_any_audio_format,
 };
+use crate::discord_rpc::DiscordRpc;
+use crate::downloader::run_quick_download;
 use crate::library::metadata::find_cached_cover;
 use crate::library::{FolderWatcher, LibraryStore};
 use crate::media_keys::OsMediaControls;
 use crate::models::{
-    CanvasTrimRequest, LibrarySnapshot, PlaybackStatus, Playlist, RepeatMode, UpdateCheckResult,
-    VideoProbeInfo,
+    CanvasTrimRequest, LibrarySnapshot, PlaybackStatus, Playlist, QuickDownloadRequest, RepeatMode,
+    UpdateCheckResult, VideoProbeInfo,
 };
 use http::{Response, StatusCode};
 use http_range::HttpRange;
@@ -27,9 +32,11 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, Size, State, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 
 #[derive(Debug, Default)]
@@ -47,13 +54,18 @@ pub struct AppState {
     queue: Mutex<QueueState>,
     watcher: Mutex<Option<FolderWatcher>>,
     media_controls: Mutex<Option<OsMediaControls>>,
+    discord_rpc: DiscordRpc,
     app_handle: Mutex<Option<AppHandle>>,
     playback_seq: AtomicU64,
+    saved_window_size: Mutex<Option<(f64, f64)>>,
+    is_mini_player: AtomicBool,
+    quitting: AtomicBool,
 }
 
 impl AppState {
     fn new() -> Self {
         let cfg = AppConfig::load();
+        let discord_enabled = cfg.discord_rpc_enabled;
         let mut lib = LibraryStore::new();
         lib.rescan(&cfg);
         let queue = QueueState {
@@ -69,8 +81,12 @@ impl AppState {
             queue: Mutex::new(queue),
             watcher: Mutex::new(None),
             media_controls: Mutex::new(None),
+            discord_rpc: DiscordRpc::start(discord_enabled),
             app_handle: Mutex::new(None),
             playback_seq: AtomicU64::new(1),
+            saved_window_size: Mutex::new(None),
+            is_mini_player: AtomicBool::new(false),
+            quitting: AtomicBool::new(false),
         }
     }
 
@@ -79,6 +95,32 @@ impl AppState {
             "http://media.localhost"
         } else {
             "media://localhost"
+        }
+    }
+
+    fn current_track_cloned(&self) -> Option<crate::models::Track> {
+        let tid = {
+            let q = self.queue.lock();
+            q.current_index
+                .and_then(|i| q.track_ids.get(i))
+                .cloned()
+        }?;
+        self.library.lock().get_track(&tid).cloned()
+    }
+
+    fn sync_discord(&self, is_playing: bool, position_secs: f64) {
+        if let Some(track) = self.current_track_cloned() {
+            self.discord_rpc.update(
+                track.title,
+                track.artist,
+                track.album,
+                track.codec,
+                is_playing,
+                position_secs,
+                track.duration_secs,
+            );
+        } else {
+            self.discord_rpc.clear();
         }
     }
 
@@ -152,7 +194,12 @@ impl AppState {
         }
     }
 
-    fn start_track_at_index(&self, index: usize, auto_play: bool) -> Result<PlaybackStatus, String> {
+    fn start_track_at_index(
+        &self,
+        index: usize,
+        auto_play: bool,
+        allow_crossfade: bool,
+    ) -> Result<PlaybackStatus, String> {
         let track_id = {
             let mut q = self.queue.lock();
             if index >= q.track_ids.len() {
@@ -176,6 +223,7 @@ impl AppState {
                     track.quality_badge.clone(),
                     track.duration_secs,
                     auto_play,
+                    allow_crossfade,
                 )
                 .map_err(|e| format!("{e:#}"))?;
         } else {
@@ -185,6 +233,15 @@ impl AppState {
         if let Some(ref mut mc) = *self.media_controls.lock() {
             mc.update_track(&track, auto_play, 0.0);
         }
+        self.discord_rpc.update(
+            track.title,
+            track.artist,
+            track.album,
+            track.codec,
+            auto_play,
+            0.0,
+            track.duration_secs,
+        );
 
         Ok(self.emit_playback())
     }
@@ -212,7 +269,7 @@ impl AppState {
         };
 
         if let Some(idx) = next_idx {
-            if let Ok(status) = self.start_track_at_index(idx, true) {
+            if let Ok(status) = self.start_track_at_index(idx, true, true) {
                 return status;
             }
         } else {
@@ -222,6 +279,7 @@ impl AppState {
             if let Some(ref mut mc) = *self.media_controls.lock() {
                 mc.set_stopped();
             }
+            self.discord_rpc.clear();
         }
         self.emit_playback()
     }
@@ -238,6 +296,7 @@ impl AppState {
             if let Some(ref engine) = *self.engine.lock() {
                 engine.seek(0.0);
             }
+            self.sync_discord(true, 0.0);
             return self.emit_playback();
         }
 
@@ -257,21 +316,19 @@ impl AppState {
         };
 
         if let Some(idx) = prev_idx
-            && let Ok(status) = self.start_track_at_index(idx, true)
+            && let Ok(status) = self.start_track_at_index(idx, true, false)
         {
             return status;
         }
         self.emit_playback()
     }
 
-    /// Zero-latency synchronous toggle using atomic engine state so clicking Pause works
-    /// on the very first click with zero race conditions.
     fn toggle_play_pause_inner(&self) -> PlaybackStatus {
         let has_current = self.queue.lock().current_index.is_some();
         if !has_current {
             let has_any = !self.queue.lock().track_ids.is_empty();
             if has_any
-                && let Ok(status) = self.start_track_at_index(0, true)
+                && let Ok(status) = self.start_track_at_index(0, true, false)
             {
                 return status;
             }
@@ -287,6 +344,7 @@ impl AppState {
         if let Some(ref mut mc) = *self.media_controls.lock() {
             mc.update_playback(now_playing, pos);
         }
+        self.sync_discord(now_playing, pos);
         self.emit_playback()
     }
 
@@ -320,7 +378,7 @@ fn pick_pseudo_random_index(len: usize, exclude: usize) -> usize {
     idx
 }
 
-// ======================= Tauri Commands =======================
+// ======================= Library & Folder Commands =======================
 
 #[tauri::command]
 fn get_library(state: State<'_, Arc<AppState>>) -> LibrarySnapshot {
@@ -403,6 +461,8 @@ fn remove_music_folder(state: State<'_, Arc<AppState>>, folder: String) -> Libra
         .snapshot(&cfg, AppState::media_base_url())
 }
 
+// ======================= Playback, Queue & Audio DSP Commands =======================
+
 #[tauri::command]
 fn play_track(
     state: State<'_, Arc<AppState>>,
@@ -424,7 +484,7 @@ fn play_track(
         }
     };
 
-    state.start_track_at_index(target_idx, true)
+    state.start_track_at_index(target_idx, true, false)
 }
 
 #[tauri::command]
@@ -447,14 +507,15 @@ fn seek_to(state: State<'_, Arc<AppState>>, position_secs: f64) -> PlaybackStatu
     if let Some(ref engine) = *state.engine.lock() {
         engine.seek(position_secs);
     }
+    let playing = state
+        .engine
+        .lock()
+        .as_ref()
+        .is_some_and(|e| e.is_playing_fast());
     if let Some(ref mut mc) = *state.media_controls.lock() {
-        let playing = state
-            .engine
-            .lock()
-            .as_ref()
-            .is_some_and(|e| e.is_playing_fast());
         mc.update_playback(playing, position_secs);
     }
+    state.sync_discord(playing, position_secs);
     state.emit_playback()
 }
 
@@ -527,8 +588,44 @@ fn cycle_repeat(state: State<'_, Arc<AppState>>) -> PlaybackStatus {
 }
 
 #[tauri::command]
+fn set_audio_dsp(
+    state: State<'_, Arc<AppState>>,
+    eq_enabled: bool,
+    eq_preset: String,
+    eq_bands: Vec<f32>,
+    loudness_normalize: bool,
+    crossfade_secs: u8,
+) -> AppConfig {
+    let mut bands = [0.0f32; 10];
+    for (i, val) in eq_bands.into_iter().take(10).enumerate() {
+        bands[i] = val.clamp(-12.0, 12.0);
+    }
+    let cf = crossfade_secs.min(8);
+
+    if let Some(ref engine) = *state.engine.lock() {
+        engine.set_dsp(eq_enabled, bands, loudness_normalize);
+        engine.set_crossfade_secs(cf);
+    }
+
+    let mut cfg = state.config.lock();
+    cfg.eq_enabled = eq_enabled;
+    cfg.eq_preset = eq_preset;
+    cfg.eq_bands = bands;
+    cfg.loudness_normalize = loudness_normalize;
+    cfg.crossfade_secs = cf;
+    cfg.save();
+    cfg.clone()
+}
+
+#[tauri::command]
 fn add_to_queue(state: State<'_, Arc<AppState>>, track_id: String) -> PlaybackStatus {
     state.queue.lock().track_ids.push(track_id);
+    state.playback_status()
+}
+
+#[tauri::command]
+fn add_tracks_to_queue(state: State<'_, Arc<AppState>>, track_ids: Vec<String>) -> PlaybackStatus {
+    state.queue.lock().track_ids.extend(track_ids);
     state.playback_status()
 }
 
@@ -563,15 +660,51 @@ fn remove_from_queue(state: State<'_, Arc<AppState>>, index: usize) -> PlaybackS
 }
 
 #[tauri::command]
+fn reorder_queue(
+    state: State<'_, Arc<AppState>>,
+    from_index: usize,
+    to_index: usize,
+) -> PlaybackStatus {
+    let mut q = state.queue.lock();
+    let len = q.track_ids.len();
+    if from_index < len && to_index < len && from_index != to_index {
+        let item = q.track_ids.remove(from_index);
+        q.track_ids.insert(to_index, item);
+        if let Some(cur) = q.current_index {
+            let next_cur = if cur == from_index {
+                to_index
+            } else if from_index < cur && cur <= to_index {
+                cur - 1
+            } else if to_index <= cur && cur < from_index {
+                cur + 1
+            } else {
+                cur
+            };
+            q.current_index = Some(next_cur);
+        }
+    }
+    drop(q);
+    state.playback_status()
+}
+
+#[tauri::command]
 fn get_playback_status(state: State<'_, Arc<AppState>>) -> PlaybackStatus {
     state.playback_status()
 }
+
+// ======================= Likes, Metadata, Playlists & Custom Covers =======================
 
 #[tauri::command]
 fn toggle_like(state: State<'_, Arc<AppState>>, track_id: String) -> bool {
     let liked = state.library.lock().toggle_like(&track_id);
     state.emit_library();
     liked
+}
+
+#[tauri::command]
+fn set_like_batch(state: State<'_, Arc<AppState>>, track_ids: Vec<String>, liked: bool) {
+    state.library.lock().set_like_batch(&track_ids, liked);
+    state.emit_library();
 }
 
 #[tauri::command]
@@ -638,6 +771,20 @@ fn add_track_to_playlist(
 }
 
 #[tauri::command]
+fn add_tracks_to_playlist(
+    state: State<'_, Arc<AppState>>,
+    playlist_id: String,
+    track_ids: Vec<String>,
+) -> usize {
+    let added = state
+        .library
+        .lock()
+        .add_tracks_to_playlist(&playlist_id, &track_ids);
+    state.emit_library();
+    added
+}
+
+#[tauri::command]
 fn remove_track_from_playlist(
     state: State<'_, Arc<AppState>>,
     playlist_id: String,
@@ -648,6 +795,147 @@ fn remove_track_from_playlist(
         .lock()
         .remove_track_from_playlist(&playlist_id, &track_id);
     state.emit_library();
+}
+
+#[tauri::command]
+fn remove_tracks_from_playlist(
+    state: State<'_, Arc<AppState>>,
+    playlist_id: String,
+    track_ids: Vec<String>,
+) {
+    state
+        .library
+        .lock()
+        .remove_tracks_from_playlist(&playlist_id, &track_ids);
+    state.emit_library();
+}
+
+#[tauri::command]
+fn reorder_playlist_tracks(
+    state: State<'_, Arc<AppState>>,
+    playlist_id: String,
+    from_index: usize,
+    to_index: usize,
+) {
+    state
+        .library
+        .lock()
+        .reorder_playlist_tracks(&playlist_id, from_index, to_index);
+    state.emit_library();
+}
+
+async fn pick_image_file(app: &AppHandle, title: &str) -> Option<PathBuf> {
+    app.dialog()
+        .file()
+        .add_filter("Imágenes", &["png", "jpg", "jpeg", "webp", "gif"])
+        .set_title(title)
+        .blocking_pick_file()
+        .map(|f| PathBuf::from(f.to_string()))
+}
+
+#[tauri::command]
+async fn pick_playlist_cover(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    playlist_id: String,
+) -> Result<Option<LibrarySnapshot>, String> {
+    let Some(img_path) = pick_image_file(&app, "Elegí una foto para la playlist").await else {
+        return Ok(None);
+    };
+    state
+        .library
+        .lock()
+        .set_playlist_cover(&playlist_id, &img_path)
+        .map_err(|e| format!("{e:#}"))?;
+    let cfg = state.config.lock().clone();
+    let snap = state
+        .library
+        .lock()
+        .snapshot(&cfg, AppState::media_base_url());
+    state.emit_library();
+    Ok(Some(snap))
+}
+
+#[tauri::command]
+fn clear_playlist_cover(state: State<'_, Arc<AppState>>, playlist_id: String) -> LibrarySnapshot {
+    state.library.lock().clear_playlist_cover(&playlist_id);
+    let cfg = state.config.lock().clone();
+    let snap = state
+        .library
+        .lock()
+        .snapshot(&cfg, AppState::media_base_url());
+    state.emit_library();
+    snap
+}
+
+#[tauri::command]
+async fn pick_artist_cover(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    artist_name: String,
+) -> Result<Option<LibrarySnapshot>, String> {
+    let Some(img_path) = pick_image_file(&app, "Elegí una foto para el artista").await else {
+        return Ok(None);
+    };
+    state
+        .library
+        .lock()
+        .set_artist_cover(&artist_name, &img_path)
+        .map_err(|e| format!("{e:#}"))?;
+    let cfg = state.config.lock().clone();
+    let snap = state
+        .library
+        .lock()
+        .snapshot(&cfg, AppState::media_base_url());
+    state.emit_library();
+    Ok(Some(snap))
+}
+
+#[tauri::command]
+fn clear_artist_cover(state: State<'_, Arc<AppState>>, artist_name: String) -> LibrarySnapshot {
+    state.library.lock().clear_artist_cover(&artist_name);
+    let cfg = state.config.lock().clone();
+    let snap = state
+        .library
+        .lock()
+        .snapshot(&cfg, AppState::media_base_url());
+    state.emit_library();
+    snap
+}
+
+#[tauri::command]
+async fn pick_track_cover(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    track_id: String,
+) -> Result<Option<LibrarySnapshot>, String> {
+    let Some(img_path) = pick_image_file(&app, "Elegí una portada para esta canción").await else {
+        return Ok(None);
+    };
+    state
+        .library
+        .lock()
+        .set_track_cover(&track_id, &img_path)
+        .map_err(|e| format!("{e:#}"))?;
+    let cfg = state.config.lock().clone();
+    let snap = state
+        .library
+        .lock()
+        .snapshot(&cfg, AppState::media_base_url());
+    state.emit_library();
+    Ok(Some(snap))
+}
+
+#[tauri::command]
+fn clear_track_cover(state: State<'_, Arc<AppState>>, track_id: String) -> LibrarySnapshot {
+    state.library.lock().clear_track_cover(&track_id);
+    let cfg = state.config.lock().clone();
+    let snap = state
+        .library
+        .lock()
+        .snapshot(&cfg, AppState::media_base_url());
+    state.emit_library();
+    snap
 }
 
 // ======================= Canvas Commands =======================
@@ -740,7 +1028,75 @@ fn clear_track_canvas(state: State<'_, Arc<AppState>>, track_id: String) -> Libr
     snap
 }
 
-// ======================= Download Any Sync, Config & Auto-Updater Commands =======================
+// ======================= Quick Download via Download Any Runtime =======================
+
+#[tauri::command]
+async fn quick_download_track(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    request: QuickDownloadRequest,
+) -> Result<LibrarySnapshot, String> {
+    let cfg = state.config.lock().clone();
+    let emit_handle = app.clone();
+    let cfg_clone = cfg.clone();
+
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        run_quick_download(&request, &cfg_clone, |ev| {
+            let _ = emit_handle.emit("download-progress", ev);
+        })
+    })
+    .await
+    .map_err(|e| format!("Error interno descargando: {e}"))?
+    .map_err(|e| format!("{e:#}"))?;
+
+    {
+        let mut lib = state.library.lock();
+        if let Some(canvas_path) = outcome.canvas_path {
+            lib.set_custom_canvas(&outcome.track_id, canvas_path);
+        }
+        lib.rescan(&cfg);
+    }
+
+    let snap = state
+        .library
+        .lock()
+        .snapshot(&cfg, AppState::media_base_url());
+    state.emit_library();
+    Ok(snap)
+}
+
+// ======================= Mini-Player Window, Config & Auto-Updater =======================
+
+#[tauri::command]
+fn set_mini_player(app: AppHandle, state: State<'_, Arc<AppState>>, enabled: bool) -> bool {
+    let Some(win) = app.get_webview_window("main") else {
+        return false;
+    };
+
+    if enabled && !state.is_mini_player.load(Ordering::Acquire) {
+        if let Ok(outer) = win.inner_size() {
+            let scale = win.scale_factor().unwrap_or(1.0);
+            *state.saved_window_size.lock() =
+                Some((outer.width as f64 / scale, outer.height as f64 / scale));
+        }
+        let _ = win.unmaximize();
+        let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(340.0, 152.0))));
+        let _ = win.set_size(Size::Logical(LogicalSize::new(396.0, 174.0)));
+        let _ = win.set_always_on_top(true);
+        state.is_mini_player.store(true, Ordering::Release);
+    } else if !enabled && state.is_mini_player.load(Ordering::Acquire) {
+        let _ = win.set_always_on_top(false);
+        let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(980.0, 640.0))));
+        let (w, h) = state
+            .saved_window_size
+            .lock()
+            .unwrap_or((1360.0, 860.0));
+        let _ = win.set_size(Size::Logical(LogicalSize::new(w.max(980.0), h.max(640.0))));
+        state.is_mini_player.store(false, Ordering::Release);
+    }
+
+    state.is_mini_player.load(Ordering::Acquire)
+}
 
 #[tauri::command]
 fn set_download_any_format(
@@ -766,6 +1122,7 @@ fn get_config(state: State<'_, Arc<AppState>>) -> AppConfig {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn update_preferences(
     state: State<'_, Arc<AppState>>,
     auto_match_canvas_by_id: Option<bool>,
@@ -773,6 +1130,8 @@ fn update_preferences(
     show_canvas_panel: Option<bool>,
     ui_theme: Option<String>,
     auto_check_updates: Option<bool>,
+    minimize_to_tray: Option<bool>,
+    discord_rpc_enabled: Option<bool>,
 ) -> LibrarySnapshot {
     let mut needs_rescan = false;
     {
@@ -805,6 +1164,23 @@ fn update_preferences(
         if let Some(v) = auto_check_updates {
             cfg.auto_check_updates = v;
         }
+        if let Some(v) = minimize_to_tray {
+            cfg.minimize_to_tray = v;
+        }
+        if let Some(v) = discord_rpc_enabled {
+            cfg.discord_rpc_enabled = v;
+            state.discord_rpc.set_enabled(v);
+            if v {
+                let snap = state
+                    .engine
+                    .lock()
+                    .as_ref()
+                    .map(|e| (e.is_playing_fast(), e.snapshot().position_secs));
+                if let Some((playing, pos)) = snap {
+                    state.sync_discord(playing, pos);
+                }
+            }
+        }
         cfg.save();
     }
     let cfg = state.config.lock().clone();
@@ -827,7 +1203,11 @@ async fn check_for_updates() -> Result<UpdateCheckResult, String> {
 }
 
 #[tauri::command]
-async fn install_update(app: AppHandle, download_url: String) -> Result<(), String> {
+async fn install_update(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    download_url: String,
+) -> Result<(), String> {
     let emit_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         updater::download_and_install_update(&download_url, |ev| {
@@ -838,7 +1218,7 @@ async fn install_update(app: AppHandle, download_url: String) -> Result<(), Stri
     .map_err(|e| format!("Error interno instalando actualización: {e}"))?
     .map_err(|e| format!("{e:#}"))?;
 
-    // Exit cleanly so the detached self-replacement script swaps the exe and relaunches Play Any
+    state.quitting.store(true, Ordering::Release);
     app.exit(0);
     Ok(())
 }
@@ -864,7 +1244,7 @@ fn open_external_url(url: String) {
     }
 }
 
-// ======================= Custom Media Protocol (Covers + Range-Streaming Canvas Video) =======================
+// ======================= Custom Media Protocol (Covers, Custom Art & Range-Streaming Canvas) =======================
 
 fn mime_for_path(path: &Path) -> &'static str {
     match path
@@ -966,6 +1346,14 @@ fn handle_media_request(
         if let Some(cover_path) = find_cached_cover(clean_id) {
             return serve_file_with_range(&cover_path, range_header);
         }
+    } else if let Some(raw_art) = path.strip_prefix("/art/") {
+        let decoded = percent_decode_str(raw_art.trim_matches('/')).decode_utf8_lossy();
+        if let Some(file_name) = Path::new(decoded.as_ref()).file_name() {
+            let full = AppConfig::custom_art_dir().join(file_name);
+            if full.is_file() {
+                return serve_file_with_range(&full, range_header);
+            }
+        }
     } else if let Some(track_id) = path.strip_prefix("/canvas/") {
         let clean_id = track_id.trim_matches('/');
         let canvas_path = state
@@ -997,6 +1385,80 @@ fn handle_media_request(
         .unwrap()
 }
 
+// ======================= System Tray Setup =======================
+
+fn setup_system_tray(app: &tauri::App, state: &Arc<AppState>) -> tauri::Result<()> {
+    let show_item = MenuItem::with_id(app, "tray-show", "Abrir Play Any", true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let play_item = MenuItem::with_id(app, "tray-toggle", "Reproducir / Pausar", true, None::<&str>)?;
+    let next_item = MenuItem::with_id(app, "tray-next", "Siguiente canción", true, None::<&str>)?;
+    let prev_item = MenuItem::with_id(app, "tray-prev", "Canción anterior", true, None::<&str>)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, "tray-quit", "Salir de Play Any", true, None::<&str>)?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &show_item, &sep1, &play_item, &next_item, &prev_item, &sep2, &quit_item,
+        ],
+    )?;
+
+    let menu_state = Arc::downgrade(state);
+    let mut builder = TrayIconBuilder::with_id("play-any-tray")
+        .tooltip("Play Any · Opus & FLAC")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(move |app, event| {
+            let Some(st) = menu_state.upgrade() else {
+                return;
+            };
+            match event.id().as_ref() {
+                "tray-show" => {
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.show();
+                        let _ = win.unminimize();
+                        let _ = win.set_focus();
+                    }
+                }
+                "tray-toggle" => {
+                    st.toggle_play_pause_inner();
+                }
+                "tray-next" => {
+                    st.advance_track(false);
+                }
+                "tray-prev" => {
+                    st.previous_track();
+                }
+                "tray-quit" => {
+                    st.quitting.store(true, Ordering::Release);
+                    st.discord_rpc.clear();
+                    app.exit(0);
+                }
+                _ => {}
+            }
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+                && let Some(win) = tray.app_handle().get_webview_window("main")
+            {
+                let _ = win.show();
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+
+    builder.build(app)?;
+    Ok(())
+}
+
 // ======================= App Entry Point =======================
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1006,6 +1468,7 @@ pub fn run() {
     let state = Arc::new(AppState::new());
     let protocol_state = Arc::clone(&state);
     let setup_state = Arc::clone(&state);
+    let win_event_state = Arc::clone(&state);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -1013,16 +1476,37 @@ pub fn run() {
         .register_uri_scheme_protocol("media", move |_ctx, request| {
             handle_media_request(&protocol_state, &request)
         })
+        .on_window_event(move |window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let hide_to_tray = win_event_state.config.lock().minimize_to_tray
+                    && !win_event_state.quitting.load(Ordering::Acquire);
+                if hide_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else {
+                    win_event_state.discord_rpc.clear();
+                }
+            }
+        })
         .setup(move |app| {
             let handle = app.handle().clone();
             *setup_state.app_handle.lock() = Some(handle.clone());
 
-            let (init_vol, init_muted) = {
+            let _ = setup_system_tray(app, &setup_state);
+
+            let init_opts = {
                 let cfg = setup_state.config.lock();
-                (cfg.volume, cfg.muted)
+                EngineInitOptions {
+                    volume: cfg.volume,
+                    muted: cfg.muted,
+                    eq_enabled: cfg.eq_enabled,
+                    eq_bands: cfg.eq_bands,
+                    loudness_normalize: cfg.loudness_normalize,
+                    crossfade_secs: cfg.crossfade_secs,
+                }
             };
             let ended_state = Arc::downgrade(&setup_state);
-            match AudioEngine::new(init_vol, init_muted, move || {
+            match AudioEngine::new(init_opts, move || {
                 if let Some(st) = ended_state.upgrade() {
                     st.advance_track(true);
                 }
@@ -1061,6 +1545,7 @@ pub fn run() {
                         if let Some(ref mut mc) = *st.media_controls.lock() {
                             mc.update_playback(playing, pos);
                         }
+                        st.sync_discord(playing, pos);
                         st.emit_playback();
                     }
                     MediaControlEvent::Pause => {
@@ -1073,6 +1558,7 @@ pub fn run() {
                         if let Some(ref mut mc) = *st.media_controls.lock() {
                             mc.update_playback(false, pos);
                         }
+                        st.sync_discord(false, pos);
                         st.emit_playback();
                     }
                     MediaControlEvent::Toggle => {
@@ -1095,6 +1581,7 @@ pub fn run() {
                         if let Some(ref mut mc) = *st.media_controls.lock() {
                             mc.update_playback(playing, target);
                         }
+                        st.sync_discord(playing, target);
                         st.emit_playback();
                     }
                     MediaControlEvent::Stop => {
@@ -1104,6 +1591,7 @@ pub fn run() {
                         if let Some(ref mut mc) = *st.media_controls.lock() {
                             mc.set_stopped();
                         }
+                        st.discord_rpc.clear();
                         st.emit_playback();
                     }
                     _ => {}
@@ -1111,8 +1599,6 @@ pub fn run() {
             });
             *setup_state.media_controls.lock() = controls;
 
-            // Low-overhead playback ticker (~12.5 fps while playing, sleeps quietly while paused)
-            // Also syncs Windows SMTC timeline every ~2s so apps like Mezcladora show live progress!
             let tick_state = Arc::downgrade(&setup_state);
             std::thread::Builder::new()
                 .name("play-any-ticker".to_string())
@@ -1160,22 +1646,37 @@ pub fn run() {
             toggle_mute,
             toggle_shuffle,
             cycle_repeat,
+            set_audio_dsp,
             add_to_queue,
+            add_tracks_to_queue,
             play_next_in_queue,
             remove_from_queue,
+            reorder_queue,
             get_playback_status,
             toggle_like,
+            set_like_batch,
             update_track_metadata,
             create_playlist,
             delete_playlist,
             rename_playlist,
             add_track_to_playlist,
+            add_tracks_to_playlist,
             remove_track_from_playlist,
+            remove_tracks_from_playlist,
+            reorder_playlist_tracks,
+            pick_playlist_cover,
+            clear_playlist_cover,
+            pick_artist_cover,
+            clear_artist_cover,
+            pick_track_cover,
+            clear_track_cover,
             pick_canvas_video,
             probe_canvas_video,
             trim_and_set_canvas,
             attach_canvas_direct_cmd,
             clear_track_canvas,
+            quick_download_track,
+            set_mini_player,
             set_download_any_format,
             get_config,
             update_preferences,

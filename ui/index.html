@@ -41,6 +41,10 @@
             <span class="nav-label">Álbumes</span>
             <span class="nav-count" id="nav-count-albums">0</span>
           </button>
+          <button class="nav-item" data-nav="stats" title="Tu Resumen">
+            <span class="nav-icon" data-icon="stats"></span>
+            <span class="nav-label">Tu Resumen</span>
+          </button>
         </nav>
 
         <div class="sidebar-divider"></div>
@@ -92,12 +96,15 @@
 
           <div class="topbar-actions">
             <button id="btn-update-pill" class="update-pill" style="display:none;" title="Nueva versión disponible"></button>
+            <button id="btn-quick-download" class="btn-ghost" style="display:none;" title="Descargar canción usando Download Any"></button>
             <button id="btn-add-folder" class="btn-ghost" title="Agregar carpeta de música"></button>
             <button id="btn-rescan" class="round-btn" title="Re-escanear biblioteca"></button>
           </div>
         </header>
 
         <div id="main-scroll" class="main-scroll"></div>
+        <!-- FLOATING MULTI-SELECT ACTION BAR -->
+        <div id="selection-bar" class="selection-bar"></div>
       </main>
 
       <!-- RIGHT PANEL: NOW PLAYING CANVAS & QUEUE -->
@@ -147,19 +154,63 @@
       </div>
 
       <div class="player-right">
+        <button id="btn-eq" class="ctrl-btn" title="Ecualizador de 10 bandas y Audio"></button>
         <button id="btn-toggle-canvas" class="ctrl-btn active" title="Panel Ahora suena / Canvas"></button>
         <button id="btn-toggle-queue" class="ctrl-btn" title="Cola de reproducción"></button>
+        <button id="btn-mini-player" class="ctrl-btn" title="Mini-reproductor flotante (Ctrl+M)"></button>
         <button id="btn-cinema" class="ctrl-btn" title="Modo Cine / Canvas Pantalla Completa (F)"></button>
         <div class="vol-wrap">
           <button id="btn-mute" class="ctrl-btn" title="Silenciar (M)"></button>
-          <input id="volume-slider" class="range-slider" type="range" min="0" max="100" value="85" />
+          <input id="volume-slider" class="range-slider" type="range" min="0" max="100" value="72" />
         </div>
       </div>
     </footer>
   </div>
 
+  <!-- FLOATING MINI-PLAYER VIEW -->
+  <div id="mini-player-shell" class="mini-player-shell"></div>
+
   <!-- FULLSCREEN CINEMA CANVAS OVERLAY -->
   <div id="cinema-overlay" class="cinema-overlay"></div>
+
+  <!-- MODAL: AUDIO STUDIO (10-BAND EQ, LOUDNESS, CROSSFADE) -->
+  <div id="modal-eq" class="modal-backdrop">
+    <div class="modal-card" style="max-width: 680px;">
+      <div class="modal-head">
+        <h3>Estudio de Audio · Ecualizador de 10 bandas</h3>
+        <button class="icon-btn-sm modal-close" data-close="modal-eq"></button>
+      </div>
+      <div class="modal-body" id="modal-eq-body"></div>
+      <div class="modal-foot">
+        <button id="btn-eq-reset" class="btn-secondary">Restablecer Plano</button>
+        <button class="btn-primary modal-close" data-close="modal-eq">Listo</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: MULTI-TRACK PICKER FOR PLAYLIST -->
+  <div id="modal-multi-add" class="modal-backdrop">
+    <div class="modal-card" style="max-width: 580px;">
+      <div class="modal-head">
+        <h3 id="modal-multi-add-title">Agregar canciones a la playlist</h3>
+        <button class="icon-btn-sm modal-close" data-close="modal-multi-add"></button>
+      </div>
+      <div class="modal-body" id="modal-multi-add-body"></div>
+      <div class="modal-foot" id="modal-multi-add-foot"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: QUICK DOWNLOAD VIA DOWNLOAD ANY ENGINE -->
+  <div id="modal-download" class="modal-backdrop">
+    <div class="modal-card" style="max-width: 500px;">
+      <div class="modal-head">
+        <h3>Descargar canción (motor Download Any)</h3>
+        <button class="icon-btn-sm modal-close" data-close="modal-download"></button>
+      </div>
+      <div class="modal-body" id="modal-download-body"></div>
+      <div class="modal-foot" id="modal-download-foot"></div>
+    </div>
+  </div>
 
   <!-- MODAL: CANVAS STUDIO / 10s LOOP TRIMMER -->
   <div id="modal-canvas" class="modal-backdrop">

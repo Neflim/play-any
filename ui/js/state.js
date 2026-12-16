@@ -13,8 +13,9 @@ export const state = {
     preferred_download_any_format: null,
     ffmpeg_available: false,
     ffmpeg_path: null,
+    ytdlp_available: false,
     media_base_url: "http://media.localhost",
-    app_version: "0.2.0",
+    app_version: "0.3.0",
   },
   config: {
     folders: [],
@@ -28,6 +29,13 @@ export const state = {
     shuffle: false,
     repeat_mode: "off",
     show_canvas_panel: true,
+    eq_enabled: false,
+    eq_preset: "flat",
+    eq_bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    loudness_normalize: false,
+    crossfade_secs: 0,
+    minimize_to_tray: false,
+    discord_rpc_enabled: true,
   },
   playback: {
     seq: 0,
@@ -59,8 +67,18 @@ export const state = {
   formatFilter: "ALL", // ALL | OPUS | FLAC | CANVAS
   rightDrawerMode: "canvas", // canvas | queue | hidden
   fullscreenCanvas: false,
+  miniPlayer: false,
   accentRgb: [30, 215, 96],
   isSeeking: false,
+  // v0.3.0 Multi-select & Sorting
+  selectMode: false,
+  selectedTrackIds: new Set(),
+  lastSelectedId: null,
+  sortBy: "default", // default | title | artist | album | codec | duration
+  sortDir: "asc", // asc | desc
+  // Quick download live state
+  downloading: false,
+  downloadProgress: null,
 };
 
 export function setLibrary(snapshot) {

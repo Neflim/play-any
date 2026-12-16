@@ -4,7 +4,6 @@ import {
   setLibrary,
   getTrack,
   getCurrentTrack,
-  mediaUrl,
   formatTime,
   escapeHtml,
   navigate,
@@ -13,7 +12,7 @@ import {
   goBack,
   goForward,
 } from "./state.js";
-import { renderMainView } from "./views.js";
+import { renderMainView, playlistArtworkHtml } from "./views.js";
 import {
   updateAmbientFromCover,
   renderNowPlayingCanvas,
@@ -27,6 +26,15 @@ import {
   renderQueuePanel,
   invalidatePlayerCache,
 } from "./player.js";
+import {
+  EQ_PRESETS,
+  renderEqModal,
+  openMultiAddModal,
+  openQuickDownloadModal,
+  renderQuickDownloadModal,
+  renderMiniPlayer,
+  invalidateMiniCache,
+} from "./modals.js";
 
 const tauriCore = window.__TAURI__?.core;
 const tauriEvent = window.__TAURI__?.event;
@@ -64,6 +72,7 @@ function mountStaticIcons() {
   document.getElementById("btn-forward").innerHTML = Icons.chevronRight;
   document.getElementById("search-icon-slot").innerHTML = Icons.search;
   document.getElementById("search-clear").innerHTML = Icons.close;
+  document.getElementById("btn-quick-download").innerHTML = `${Icons.download}<span>Descargar</span>`;
   document.getElementById("btn-add-folder").innerHTML = `${Icons.folder}<span>+ Carpeta</span>`;
   document.getElementById("btn-rescan").innerHTML = Icons.refresh;
   document.getElementById("btn-close-right").innerHTML = Icons.close;
@@ -72,8 +81,10 @@ function mountStaticIcons() {
   document.getElementById("btn-play").innerHTML = Icons.play;
   document.getElementById("btn-next").innerHTML = Icons.next;
   document.getElementById("btn-repeat").innerHTML = Icons.repeat;
+  document.getElementById("btn-eq").innerHTML = Icons.sliders;
   document.getElementById("btn-toggle-canvas").innerHTML = Icons.canvas;
   document.getElementById("btn-toggle-queue").innerHTML = Icons.queue;
+  document.getElementById("btn-mini-player").innerHTML = Icons.miniPlayer;
   document.getElementById("btn-cinema").innerHTML = Icons.expand;
   document.getElementById("btn-mute").innerHTML = Icons.volumeHigh;
   document.getElementById("player-add-playlist").innerHTML = Icons.plus;
@@ -91,7 +102,7 @@ function applyTheme(themeName) {
   document.documentElement.setAttribute("data-theme", valid);
 }
 
-function updateTopbarUpdateIndicators() {
+function updateTopbarIndicators() {
   const upd = state.updateInfo;
   const hasUpdate = Boolean(upd && upd.update_available);
   const pill = document.getElementById("btn-update-pill");
@@ -104,20 +115,31 @@ function updateTopbarUpdateIndicators() {
       pill.style.display = "none";
     }
   }
-  if (dot) {
-    dot.style.display = hasUpdate ? "block" : "none";
+  if (dot) dot.style.display = hasUpdate ? "block" : "none";
+
+  const dlBtn = document.getElementById("btn-quick-download");
+  if (dlBtn) {
+    dlBtn.style.display = state.library.ytdlp_available ? "inline-flex" : "none";
+  }
+
+  const eqBtn = document.getElementById("btn-eq");
+  if (eqBtn) {
+    const dspActive =
+      Boolean(state.config.eq_enabled) ||
+      Boolean(state.config.loudness_normalize) ||
+      (state.config.crossfade_secs || 0) > 0;
+    eqBtn.classList.toggle("active", dspActive);
   }
 }
 
-// ======================= Sidebar & Navigation Rendering =======================
+// ======================= Sidebar & Navigation =======================
 function renderSidebar() {
   const lib = state.library;
   document.getElementById("nav-count-songs").textContent = String(lib.tracks.length);
   document.getElementById("nav-count-artists").textContent = String(lib.artists.length);
   document.getElementById("nav-count-albums").textContent = String(lib.albums.length);
-  updateTopbarUpdateIndicators();
+  updateTopbarIndicators();
 
-  // Active states for primary nav
   document.querySelectorAll("[data-nav]").forEach((btn) => {
     const target = btn.dataset.nav;
     const active =
@@ -127,20 +149,16 @@ function renderSidebar() {
     btn.classList.toggle("active", active);
   });
 
-  // Liked Songs + Custom Playlists
   const likedCount = lib.tracks.filter((t) => t.liked).length;
   const plContainer = document.getElementById("sidebar-playlists");
 
   const playlistsHtml = lib.playlists
     .map((pl) => {
-      const firstCover = pl.track_ids
-        .map((id) => getTrack(id)?.cover_url)
-        .find(Boolean);
       const isAct = state.view.type === "playlist" && state.view.param === pl.id;
       return `
-        <button class="playlist-row ${isAct ? "active" : ""}" data-open-playlist="${pl.id}">
+        <button class="playlist-row ${isAct ? "active" : ""}" data-open-playlist="${pl.id}" title="${escapeHtml(pl.name)}">
           <div class="playlist-thumb">
-            ${firstCover ? `<img src="${mediaUrl(firstCover)}" alt="" />` : Icons.playlist}
+            ${playlistArtworkHtml(pl)}
           </div>
           <div class="tile-meta">
             <span class="tile-title">${escapeHtml(pl.name)}</span>
@@ -152,7 +170,7 @@ function renderSidebar() {
     .join("");
 
   plContainer.innerHTML = `
-    <button class="liked-tile ${state.view.type === "liked" ? "active" : ""}" id="sidebar-liked-btn">
+    <button class="liked-tile ${state.view.type === "liked" ? "active" : ""}" id="sidebar-liked-btn" title="Tus Me Gusta">
       <div class="liked-thumb">${Icons.heartFilled}</div>
       <div class="tile-meta">
         <span class="tile-title">Tus Me Gusta</span>
@@ -169,7 +187,6 @@ function renderSidebar() {
     btn.addEventListener("click", () => callbacks.navigateTo("playlist", btn.dataset.openPlaylist));
   });
 
-  // History arrows
   document.getElementById("btn-back").disabled = !canGoBack();
   document.getElementById("btn-forward").disabled = !canGoForward();
 }
@@ -196,31 +213,117 @@ function renderRightPanel(forceCanvas = false) {
   }
 }
 
+// ======================= Floating Multi-Select Action Bar =======================
+function renderSelectionBar() {
+  const bar = document.getElementById("selection-bar");
+  const count = state.selectedTrackIds.size;
+  if (count === 0) {
+    bar.classList.remove("open");
+    return;
+  }
+
+  const inPlaylistId = state.view.type === "playlist" ? state.view.param : null;
+  bar.classList.add("open");
+  bar.innerHTML = `
+    <div style="display:flex;align-items:center;gap:10px;">
+      <span style="font-size:13.5px;font-weight:800;color:var(--accent);">${count}</span>
+      <span style="font-size:13px;font-weight:600;">${count === 1 ? "canción seleccionada" : "canciones seleccionadas"}</span>
+      <button class="section-link" id="sel-select-all">Todas</button>
+    </div>
+    <div class="selection-bar-actions">
+      <button class="btn-primary" id="sel-add-playlist" style="height:32px;padding:0 14px;font-size:12.5px;">
+        ${Icons.plus}
+        <span>Añadir a playlist</span>
+      </button>
+      <button class="btn-ghost" id="sel-add-queue">${Icons.queue}<span>A la cola</span></button>
+      <button class="btn-ghost" id="sel-like-all">${Icons.heart}<span>Me gusta</span></button>
+      ${
+        inPlaylistId
+          ? `<button class="btn-ghost" id="sel-remove-pl" style="color:var(--danger);">${Icons.trash}<span>Quitar</span></button>`
+          : ""
+      }
+      <button class="icon-btn-sm" id="sel-clear" title="Cancelar selección (Esc)">${Icons.close}</button>
+    </div>
+  `;
+
+  bar.querySelector("#sel-select-all")?.addEventListener("click", () => {
+    const listEl = document.querySelector("#main-scroll [data-track-queue]");
+    if (!listEl) return;
+    for (const id of listEl.dataset.trackQueue.split(",").filter(Boolean)) {
+      state.selectedTrackIds.add(id);
+    }
+    renderMainView(document.getElementById("main-scroll"), callbacks);
+    renderSelectionBar();
+  });
+
+  bar.querySelector("#sel-add-playlist")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const rect = e.currentTarget.getBoundingClientRect();
+    openPlaylistPickerMenu([...state.selectedTrackIds], rect.left, rect.top - 220);
+  });
+
+  bar.querySelector("#sel-add-queue")?.addEventListener("click", async () => {
+    const ids = [...state.selectedTrackIds];
+    state.playback = await invoke("add_tracks_to_queue", { trackIds: ids });
+    clearSelection();
+    toast(`${ids.length} canciones añadidas a la cola`);
+    if (state.rightDrawerMode === "queue") renderRightPanel();
+  });
+
+  bar.querySelector("#sel-like-all")?.addEventListener("click", async () => {
+    const ids = [...state.selectedTrackIds];
+    await invoke("set_like_batch", { trackIds: ids, liked: true });
+    clearSelection();
+    toast(`${ids.length} canciones agregadas a Tus Me Gusta`);
+  });
+
+  bar.querySelector("#sel-remove-pl")?.addEventListener("click", async () => {
+    if (!inPlaylistId) return;
+    const ids = [...state.selectedTrackIds];
+    await invoke("remove_tracks_from_playlist", { playlistId: inPlaylistId, trackIds: ids });
+    clearSelection();
+    toast(`${ids.length} canciones quitadas de la playlist`);
+  });
+
+  bar.querySelector("#sel-clear")?.addEventListener("click", () => clearSelection());
+}
+
+function clearSelection() {
+  state.selectMode = false;
+  state.selectedTrackIds.clear();
+  state.lastSelectedId = null;
+  renderSelectionBar();
+  renderMainView(document.getElementById("main-scroll"), callbacks);
+}
+
 function renderAll(forceCanvas = false) {
   renderSidebar();
   renderMainView(document.getElementById("main-scroll"), callbacks);
+  renderSelectionBar();
   updatePlayerBar();
   renderRightPanel(forceCanvas);
   renderCinemaOverlay(document.getElementById("cinema-overlay"), callbacks);
+  if (state.miniPlayer) renderMiniPlayer(callbacks);
 }
 
-// ======================= Track Context Menu =======================
+// ======================= Context Menus (Single & Batch Playlist Picker) =======================
 function closeContextMenu() {
   document.getElementById("context-menu").classList.remove("open");
 }
 
-function openPlaylistPickerMenu(trackId, x, y) {
-  const track = getTrack(trackId);
-  if (!track) return;
+function openPlaylistPickerMenu(trackIdOrIds, x, y) {
+  const ids = Array.isArray(trackIdOrIds) ? trackIdOrIds : [trackIdOrIds];
+  if (!ids.length) return;
+  const isBatch = ids.length > 1;
   const menu = document.getElementById("context-menu");
 
   const items = state.library.playlists.length
     ? state.library.playlists
         .map((pl) => {
-          const alreadyIn = pl.track_ids.includes(trackId);
+          const allIn = ids.every((id) => pl.track_ids.includes(id));
           return `
-            <button class="ctx-item" data-pick-pl="${pl.id}" data-in="${alreadyIn ? "1" : "0"}">
-              ${alreadyIn ? `<span style="color:var(--accent);">${Icons.check}</span>` : Icons.playlist}
+            <button class="ctx-item" data-pick-pl="${pl.id}" data-in="${allIn ? "1" : "0"}">
+              ${allIn ? `<span style="color:var(--accent);">${Icons.check}</span>` : Icons.playlist}
               <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(pl.name)}</span>
             </button>
           `;
@@ -229,12 +332,12 @@ function openPlaylistPickerMenu(trackId, x, y) {
     : `<div style="padding:8px 10px;font-size:12px;color:var(--text-muted);">Todavía no creaste ninguna playlist.</div>`;
 
   menu.innerHTML = `
-    <div class="ctx-label">Añadir a playlist</div>
+    <div class="ctx-label">${isBatch ? `Añadir ${ids.length} canciones a:` : "Añadir a playlist"}</div>
     ${items}
     <div class="ctx-sep"></div>
     <button class="ctx-item" data-pick-new-pl="1" style="color:var(--accent);font-weight:700;">
       ${Icons.plus}
-      <span>Nueva playlist con esta canción</span>
+      <span>${isBatch ? `Nueva playlist con estas ${ids.length}` : "Nueva playlist con esta canción"}</span>
     </button>
   `;
 
@@ -249,21 +352,26 @@ function openPlaylistPickerMenu(trackId, x, y) {
     btn.addEventListener("click", async () => {
       closeContextMenu();
       const plId = btn.dataset.pickPl;
-      const alreadyIn = btn.dataset.in === "1";
+      const allIn = btn.dataset.in === "1";
       const plName = state.library.playlists.find((p) => p.id === plId)?.name || "playlist";
-      if (alreadyIn) {
-        await invoke("remove_track_from_playlist", { playlistId: plId, trackId });
+      if (!isBatch && allIn) {
+        await invoke("remove_track_from_playlist", { playlistId: plId, trackId: ids[0] });
         toast(`Quitada de "${plName}"`);
       } else {
-        await invoke("add_track_to_playlist", { playlistId: plId, trackId });
-        toast(`Añadida a "${plName}"`);
+        const added = await invoke("add_tracks_to_playlist", { playlistId: plId, trackIds: ids });
+        if (isBatch) {
+          clearSelection();
+          toast(`${added} ${added === 1 ? "canción añadida" : "canciones añadidas"} a "${plName}"`);
+        } else {
+          toast(`Añadida a "${plName}"`);
+        }
       }
     });
   });
 
   menu.querySelector("[data-pick-new-pl]")?.addEventListener("click", () => {
     closeContextMenu();
-    openPlaylistModal(null, trackId);
+    openPlaylistModal(null, ids);
   });
 }
 
@@ -290,20 +398,14 @@ function openTrackContextMenu(trackId, x, y, playlistCtxId = null) {
     <button class="ctx-item" data-ctx="add-queue">${Icons.plus}<span>Añadir a la cola</span></button>
     <div class="ctx-sep"></div>
     <button class="ctx-item" data-ctx="canvas">${Icons.canvas}<span>${track.canvas_url ? "Editar / Recortar Canvas (10s+)" : "Agregar Canvas (10s+)"}</span></button>
-    ${
-      track.canvas_url
-        ? `<button class="ctx-item danger" data-ctx="clear-canvas">${Icons.trash}<span>Quitar Canvas</span></button>`
-        : ""
-    }
+    ${track.canvas_url ? `<button class="ctx-item danger" data-ctx="clear-canvas">${Icons.trash}<span>Quitar Canvas</span></button>` : ""}
+    <button class="ctx-item" data-ctx="pick-cover">${Icons.camera}<span>Cambiar portada</span></button>
+    ${track.has_custom_cover ? `<button class="ctx-item" data-ctx="clear-cover">${Icons.refresh}<span>Restaurar portada original</span></button>` : ""}
     <div class="ctx-sep"></div>
     <button class="ctx-item" data-ctx="like">${track.liked ? Icons.heartFilled : Icons.heart}<span>${track.liked ? "Quitar de Me gusta" : "Agregar a Me gusta"}</span></button>
     <button class="ctx-item" data-ctx="edit-meta">${Icons.edit}<span>Editar título / artista</span></button>
     <button class="ctx-item" data-ctx="explorer">${Icons.folder}<span>Ver archivo en carpeta</span></button>
-    ${
-      playlistCtxId
-        ? `<button class="ctx-item danger" data-ctx="remove-from-pl">${Icons.trash}<span>Quitar de esta playlist</span></button>`
-        : ""
-    }
+    ${playlistCtxId ? `<button class="ctx-item danger" data-ctx="remove-from-pl">${Icons.trash}<span>Quitar de esta playlist</span></button>` : ""}
     ${playlistItems}
   `;
 
@@ -327,7 +429,7 @@ function openTrackContextMenu(trackId, x, y, playlistCtxId = null) {
   menu.querySelector('[data-ctx="add-queue"]')?.addEventListener("click", async () => {
     closeContextMenu();
     state.playback = await invoke("add_to_queue", { trackId });
-    toast(`Añadida a la cola`);
+    toast("Añadida a la cola");
     if (state.rightDrawerMode === "queue") renderRightPanel();
   });
   menu.querySelector('[data-ctx="canvas"]')?.addEventListener("click", () => {
@@ -337,6 +439,14 @@ function openTrackContextMenu(trackId, x, y, playlistCtxId = null) {
   menu.querySelector('[data-ctx="clear-canvas"]')?.addEventListener("click", async () => {
     closeContextMenu();
     await callbacks.clearCanvas(trackId);
+  });
+  menu.querySelector('[data-ctx="pick-cover"]')?.addEventListener("click", async () => {
+    closeContextMenu();
+    await callbacks.pickTrackCover(trackId);
+  });
+  menu.querySelector('[data-ctx="clear-cover"]')?.addEventListener("click", async () => {
+    closeContextMenu();
+    await callbacks.clearTrackCover(trackId);
   });
   menu.querySelector('[data-ctx="like"]')?.addEventListener("click", () => {
     closeContextMenu();
@@ -357,7 +467,7 @@ function openTrackContextMenu(trackId, x, y, playlistCtxId = null) {
   });
   menu.querySelector('[data-ctx="new-pl-with-track"]')?.addEventListener("click", () => {
     closeContextMenu();
-    openPlaylistModal(null, trackId);
+    openPlaylistModal(null, [trackId]);
   });
   menu.querySelectorAll("[data-ctx-add-pl]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -378,11 +488,15 @@ function openTrackContextMenu(trackId, x, y, playlistCtxId = null) {
 
 // ======================= Playlist & Track Metadata Modals =======================
 let editingPlaylistId = null;
-let pendingTrackForNewPlaylist = null;
+let pendingTracksForNewPlaylist = [];
 
-function openPlaylistModal(playlistId = null, initialTrackId = null) {
+function openPlaylistModal(playlistId = null, initialTrackIds = []) {
   editingPlaylistId = playlistId;
-  pendingTrackForNewPlaylist = initialTrackId;
+  pendingTracksForNewPlaylist = Array.isArray(initialTrackIds)
+    ? initialTrackIds
+    : initialTrackIds
+      ? [initialTrackIds]
+      : [];
   const heading = document.getElementById("modal-playlist-heading");
   const nameIn = document.getElementById("pl-name-input");
   const descIn = document.getElementById("pl-desc-input");
@@ -392,8 +506,16 @@ function openPlaylistModal(playlistId = null, initialTrackId = null) {
     heading.textContent = "Editar playlist";
     nameIn.value = pl?.name || "";
     descIn.value = pl?.description || "";
+  } else if (pendingTracksForNewPlaylist.length > 1) {
+    heading.textContent = `Nueva playlist (${pendingTracksForNewPlaylist.length} canciones)`;
+    nameIn.value = "";
+    descIn.value = "";
+  } else if (pendingTracksForNewPlaylist.length === 1) {
+    heading.textContent = "Nueva playlist con esta canción";
+    nameIn.value = "";
+    descIn.value = "";
   } else {
-    heading.textContent = initialTrackId ? "Nueva playlist con esta canción" : "Nueva playlist";
+    heading.textContent = "Nueva playlist";
     nameIn.value = "";
     descIn.value = "";
   }
@@ -417,14 +539,63 @@ function openEditTrackModal(trackId) {
 // ======================= Shared Callbacks =======================
 const callbacks = {
   navigateTo(type, param = null) {
+    state.selectMode = false;
+    state.selectedTrackIds.clear();
+    state.lastSelectedId = null;
+    state.sortBy = "default";
+    state.sortDir = "asc";
     navigate(type, param, true);
     renderSidebar();
     renderMainView(document.getElementById("main-scroll"), callbacks);
+    renderSelectionBar();
     document.getElementById("main-scroll").scrollTop = 0;
   },
 
   openArtist(name) {
     callbacks.navigateTo("artist", name);
+  },
+
+  toggleSort(col) {
+    if (col === "default") {
+      state.sortBy = "default";
+      state.sortDir = "asc";
+    } else if (state.sortBy === col) {
+      state.sortDir = state.sortDir === "asc" ? "desc" : "asc";
+    } else {
+      state.sortBy = col;
+      state.sortDir = "asc";
+    }
+    renderMainView(document.getElementById("main-scroll"), callbacks);
+  },
+
+  toggleSelectMode() {
+    state.selectMode = !state.selectMode;
+    if (!state.selectMode) {
+      state.selectedTrackIds.clear();
+      state.lastSelectedId = null;
+    }
+    renderSelectionBar();
+    renderMainView(document.getElementById("main-scroll"), callbacks);
+  },
+
+  handleTrackSelect(trackId, visibleIds, { shiftKey }) {
+    if (shiftKey && state.lastSelectedId && visibleIds.includes(state.lastSelectedId)) {
+      const a = visibleIds.indexOf(state.lastSelectedId);
+      const b = visibleIds.indexOf(trackId);
+      const [start, end] = a < b ? [a, b] : [b, a];
+      for (let i = start; i <= end; i++) {
+        state.selectedTrackIds.add(visibleIds[i]);
+      }
+    } else {
+      if (state.selectedTrackIds.has(trackId)) {
+        state.selectedTrackIds.delete(trackId);
+      } else {
+        state.selectedTrackIds.add(trackId);
+      }
+      state.lastSelectedId = trackId;
+    }
+    renderSelectionBar();
+    renderMainView(document.getElementById("main-scroll"), callbacks);
   },
 
   async playTrack(trackId, queueIds) {
@@ -448,19 +619,20 @@ const callbacks = {
     }
   },
 
+  async toggleMute() {
+    applyPlaybackUpdate(await invoke("toggle_mute"));
+  },
+
   async nextTrack() {
-    const status = await invoke("next_track");
-    applyPlaybackUpdate(status);
+    applyPlaybackUpdate(await invoke("next_track"));
   },
 
   async prevTrack() {
-    const status = await invoke("prev_track");
-    applyPlaybackUpdate(status);
+    applyPlaybackUpdate(await invoke("prev_track"));
   },
 
   async seekTo(secs) {
-    const status = await invoke("seek_to", { positionSecs: secs });
-    applyPlaybackUpdate(status);
+    applyPlaybackUpdate(await invoke("seek_to", { positionSecs: secs }));
   },
 
   async toggleLike(trackId) {
@@ -469,6 +641,7 @@ const callbacks = {
     if (t) t.liked = liked;
     invalidatePlayerCache();
     invalidateCanvasCache();
+    invalidateMiniCache();
     renderAll(true);
     toast(liked ? "Agregada a Tus Me Gusta" : "Quitada de Tus Me Gusta");
   },
@@ -487,6 +660,79 @@ const callbacks = {
     renderCinemaOverlay(document.getElementById("cinema-overlay"), callbacks);
   },
 
+  async toggleMiniPlayer(enabled) {
+    const isNowMini = await invoke("set_mini_player", { enabled });
+    state.miniPlayer = isNowMini;
+    document.body.classList.toggle("is-mini-player", isNowMini);
+    document.getElementById("btn-mini-player")?.classList.toggle("active", isNowMini);
+    if (isNowMini) {
+      invalidateMiniCache();
+      renderMiniPlayer(callbacks);
+    } else {
+      renderAll(true);
+    }
+  },
+
+  openEqModal() {
+    document.getElementById("modal-eq").classList.add("open");
+    renderEqModal(callbacks);
+  },
+
+  async saveAudioDsp(partial, rerenderModal = true) {
+    const next = {
+      eq_enabled: partial.eq_enabled ?? state.config.eq_enabled,
+      eq_preset: partial.eq_preset ?? state.config.eq_preset,
+      eq_bands: partial.eq_bands ?? state.config.eq_bands,
+      loudness_normalize: partial.loudness_normalize ?? state.config.loudness_normalize,
+      crossfade_secs: partial.crossfade_secs ?? state.config.crossfade_secs,
+    };
+    state.config = { ...state.config, ...next };
+    updateTopbarIndicators();
+    if (rerenderModal) renderEqModal(callbacks);
+    if (state.view.type === "settings") {
+      renderMainView(document.getElementById("main-scroll"), callbacks);
+    }
+    await invoke("set_audio_dsp", {
+      eqEnabled: next.eq_enabled,
+      eqPreset: next.eq_preset,
+      eqBands: next.eq_bands,
+      loudnessNormalize: next.loudness_normalize,
+      crossfadeSecs: next.crossfade_secs,
+    });
+  },
+
+  openMultiAdd(playlistId) {
+    openMultiAddModal(playlistId, callbacks);
+  },
+
+  openQuickDownload() {
+    openQuickDownloadModal(callbacks);
+  },
+
+  async startQuickDownload(req) {
+    if (!req.url || !req.url.trim()) {
+      toast("Pegá un enlace válido para descargar", "err");
+      return;
+    }
+    state.downloading = true;
+    state.downloadProgress = { stage: "starting", percent: 5, detail: "Iniciando descarga..." };
+    renderQuickDownloadModal(callbacks);
+    try {
+      const snap = await invoke("quick_download_track", { request: req });
+      setLibrary(snap);
+      invalidateCanvasCache();
+      renderAll(true);
+      document.getElementById("modal-download").classList.remove("open");
+      toast("¡Canción descargada y agregada a tu biblioteca!");
+    } catch (e) {
+      toast(`Error al descargar: ${e}`, "err");
+    } finally {
+      state.downloading = false;
+      state.downloadProgress = null;
+      renderQuickDownloadModal(callbacks);
+    }
+  },
+
   openTrackContextMenu,
   openPlaylistPicker: openPlaylistPickerMenu,
 
@@ -494,6 +740,87 @@ const callbacks = {
     await invoke("add_track_to_playlist", { playlistId, trackId });
     const plName = state.library.playlists.find((p) => p.id === playlistId)?.name || "playlist";
     toast(`Añadida a "${plName}"`);
+  },
+
+  async addTracksToPlaylist(playlistId, trackIds) {
+    const added = await invoke("add_tracks_to_playlist", { playlistId, trackIds });
+    const plName = state.library.playlists.find((p) => p.id === playlistId)?.name || "playlist";
+    toast(`${added} ${added === 1 ? "canción añadida" : "canciones añadidas"} a "${plName}"`);
+  },
+
+  async reorderPlaylist(playlistId, fromIndex, toIndex) {
+    await invoke("reorder_playlist_tracks", { playlistId, fromIndex, toIndex });
+  },
+
+  async reorderQueue(fromIndex, toIndex) {
+    state.playback = await invoke("reorder_queue", { fromIndex, toIndex });
+    renderRightPanel();
+  },
+
+  async pickPlaylistCover(playlistId) {
+    try {
+      const snap = await invoke("pick_playlist_cover", { playlistId });
+      if (snap) {
+        setLibrary(snap);
+        renderAll(true);
+        toast("Foto de playlist actualizada");
+      }
+    } catch (e) {
+      toast(`No se pudo cambiar la foto: ${e}`, "err");
+    }
+  },
+
+  async clearPlaylistCover(playlistId) {
+    const snap = await invoke("clear_playlist_cover", { playlistId });
+    setLibrary(snap);
+    renderAll(true);
+    toast("Foto personalizada quitada");
+  },
+
+  async pickArtistCover(artistName) {
+    try {
+      const snap = await invoke("pick_artist_cover", { artistName });
+      if (snap) {
+        setLibrary(snap);
+        renderAll(true);
+        toast(`Foto de ${artistName} actualizada`);
+      }
+    } catch (e) {
+      toast(`No se pudo cambiar la foto: ${e}`, "err");
+    }
+  },
+
+  async clearArtistCover(artistName) {
+    const snap = await invoke("clear_artist_cover", { artistName });
+    setLibrary(snap);
+    renderAll(true);
+    toast("Foto de artista restaurada");
+  },
+
+  async pickTrackCover(trackId) {
+    try {
+      const snap = await invoke("pick_track_cover", { trackId });
+      if (snap) {
+        setLibrary(snap);
+        invalidatePlayerCache();
+        invalidateCanvasCache();
+        invalidateMiniCache();
+        renderAll(true);
+        toast("Portada de la canción actualizada");
+      }
+    } catch (e) {
+      toast(`No se pudo cambiar la portada: ${e}`, "err");
+    }
+  },
+
+  async clearTrackCover(trackId) {
+    const snap = await invoke("clear_track_cover", { trackId });
+    setLibrary(snap);
+    invalidatePlayerCache();
+    invalidateCanvasCache();
+    invalidateMiniCache();
+    renderAll(true);
+    toast("Portada original restaurada");
   },
 
   openCanvasStudio(trackId, initialProbe = null) {
@@ -511,6 +838,7 @@ const callbacks = {
           const snap = await invoke("trim_and_set_canvas", { request: req });
           setLibrary(snap);
           invalidateCanvasCache();
+          invalidateMiniCache();
           renderAll(true);
           toast(`Canvas de ${req.duration_secs}s guardado`);
           return true;
@@ -527,6 +855,7 @@ const callbacks = {
           });
           setLibrary(snap);
           invalidateCanvasCache();
+          invalidateMiniCache();
           renderAll(true);
           toast("Canvas asignado correctamente");
           return true;
@@ -543,6 +872,7 @@ const callbacks = {
     const snap = await invoke("clear_track_canvas", { trackId });
     setLibrary(snap);
     invalidateCanvasCache();
+    invalidateMiniCache();
     renderAll(true);
     toast("Canvas quitado");
   },
@@ -610,7 +940,7 @@ const callbacks = {
     try {
       const res = await invoke("check_for_updates");
       state.updateInfo = res;
-      updateTopbarUpdateIndicators();
+      updateTopbarIndicators();
       if (res.update_available) {
         toast(`¡Nueva versión disponible: Play Any v${res.latest_version}!`);
       } else if (!silent) {
@@ -662,6 +992,8 @@ const callbacks = {
       showCanvasPanel: partial.show_canvas_panel ?? null,
       uiTheme: partial.ui_theme ?? null,
       autoCheckUpdates: partial.auto_check_updates ?? null,
+      minimizeToTray: partial.minimize_to_tray ?? null,
+      discordRpcEnabled: partial.discord_rpc_enabled ?? null,
     });
     setLibrary(snap);
     invalidateCanvasCache();
@@ -686,7 +1018,6 @@ let lastTrackIdForAmbient = null;
 
 function applyPlaybackUpdate(status) {
   if (!status) return;
-  // Ignore out-of-order stale ticks so Pause/Play clicks never flicker or get overwritten!
   if (typeof status.seq === "number" && status.seq < state.lastPlaybackSeq) {
     return;
   }
@@ -701,6 +1032,7 @@ function applyPlaybackUpdate(status) {
   const track = getCurrentTrack();
   if (track && prevTrackId !== status.track_id) {
     track.last_played_unix = Math.floor(Date.now() / 1000);
+    track.play_count = (track.play_count || 0) + 1;
   }
   if (track && track.id !== lastTrackIdForAmbient) {
     lastTrackIdForAmbient = track.id;
@@ -711,7 +1043,9 @@ function applyPlaybackUpdate(status) {
 
   if (prevTrackId !== status.track_id) {
     renderRightPanel(true);
-    renderMainView(document.getElementById("main-scroll"), callbacks);
+    if (!state.miniPlayer) {
+      renderMainView(document.getElementById("main-scroll"), callbacks);
+    }
   } else if (prevPlaying !== status.is_playing) {
     syncCanvasVideoPlayback();
     if (state.rightDrawerMode === "queue") {
@@ -722,36 +1056,36 @@ function applyPlaybackUpdate(status) {
   if (state.fullscreenCanvas) {
     renderCinemaOverlay(document.getElementById("cinema-overlay"), callbacks);
   }
+  if (state.miniPlayer) {
+    renderMiniPlayer(callbacks);
+  }
 }
 
-// ======================= Global UI Event Wiring =======================
+// ======================= Global Shell Events =======================
 function bindShellEvents() {
-  // Primary nav
   document.querySelectorAll("[data-nav]").forEach((btn) => {
     btn.addEventListener("click", () => callbacks.navigateTo(btn.dataset.nav));
   });
 
-  // Back / Forward
   document.getElementById("btn-back").addEventListener("click", () => {
     if (goBack()) {
+      clearSelection();
       renderSidebar();
-      renderMainView(document.getElementById("main-scroll"), callbacks);
     }
   });
   document.getElementById("btn-forward").addEventListener("click", () => {
     if (goForward()) {
+      clearSelection();
       renderSidebar();
-      renderMainView(document.getElementById("main-scroll"), callbacks);
     }
   });
 
-  // Search box
   const searchInput = document.getElementById("search-input");
   const searchClear = document.getElementById("search-clear");
   searchInput.addEventListener("input", () => {
     state.searchQuery = searchInput.value;
     searchClear.style.display = state.searchQuery ? "grid" : "none";
-    if (state.view.type === "home" || state.view.type === "settings") {
+    if (state.view.type === "home" || state.view.type === "settings" || state.view.type === "stats") {
       navigate("songs", null, false);
       renderSidebar();
     }
@@ -764,14 +1098,13 @@ function bindShellEvents() {
     renderMainView(document.getElementById("main-scroll"), callbacks);
   });
 
-  // Format filter pills (ALL / OPUS / FLAC / CANVAS)
   document.querySelectorAll("#format-filters [data-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.formatFilter = btn.dataset.filter;
       document
         .querySelectorAll("#format-filters [data-filter]")
         .forEach((b) => b.classList.toggle("active", b === btn));
-      if (state.view.type === "settings") {
+      if (state.view.type === "settings" || state.view.type === "stats") {
         navigate("songs", null, true);
         renderSidebar();
       }
@@ -779,21 +1112,32 @@ function bindShellEvents() {
     });
   });
 
-  // Topbar actions
   document.getElementById("btn-update-pill").addEventListener("click", () => {
     callbacks.navigateTo("settings");
+  });
+  document.getElementById("btn-quick-download").addEventListener("click", () => {
+    callbacks.openQuickDownload();
   });
   document.getElementById("btn-add-folder").addEventListener("click", () => callbacks.addFolder());
   document.getElementById("btn-rescan").addEventListener("click", () => callbacks.rescanLibrary());
   document.getElementById("btn-new-playlist").addEventListener("click", () => openPlaylistModal(null));
 
-  // Right panel tabs & toggles
   document.querySelectorAll("[data-right-tab]").forEach((tab) => {
     tab.addEventListener("click", () => callbacks.switchRightTab(tab.dataset.rightTab));
   });
   document.getElementById("btn-close-right").addEventListener("click", () => {
     state.rightDrawerMode = "hidden";
     renderRightPanel();
+  });
+  document.getElementById("btn-eq").addEventListener("click", () => callbacks.openEqModal());
+  document.getElementById("btn-eq-reset").addEventListener("click", () => {
+    callbacks.saveAudioDsp({
+      eq_enabled: false,
+      eq_preset: "flat",
+      eq_bands: [...EQ_PRESETS.flat.bands],
+      loudness_normalize: false,
+      crossfade_secs: 0,
+    });
   });
   document.getElementById("btn-toggle-canvas").addEventListener("click", () => {
     state.rightDrawerMode = state.rightDrawerMode === "canvas" ? "hidden" : "canvas";
@@ -802,6 +1146,9 @@ function bindShellEvents() {
   document.getElementById("btn-toggle-queue").addEventListener("click", () => {
     state.rightDrawerMode = state.rightDrawerMode === "queue" ? "hidden" : "queue";
     renderRightPanel(true);
+  });
+  document.getElementById("btn-mini-player").addEventListener("click", () => {
+    callbacks.toggleMiniPlayer(!state.miniPlayer);
   });
   document.getElementById("btn-cinema").addEventListener("click", () => {
     callbacks.toggleCinema(!state.fullscreenCanvas);
@@ -829,7 +1176,7 @@ function bindShellEvents() {
     const t = getCurrentTrack();
     if (!t) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    openTrackContextMenu(t.id, rect.left, rect.top - 320, null);
+    openTrackContextMenu(t.id, rect.left, rect.top - 340, null);
   });
   document.getElementById("player-left").addEventListener("contextmenu", (e) => {
     const t = getCurrentTrack();
@@ -838,7 +1185,6 @@ function bindShellEvents() {
     openTrackContextMenu(t.id, e.clientX, e.clientY - 260, null);
   });
 
-  // Player transport controls
   document.getElementById("btn-play").addEventListener("click", (e) => {
     e.currentTarget.blur();
     callbacks.togglePlayPause();
@@ -851,11 +1197,8 @@ function bindShellEvents() {
   document.getElementById("btn-repeat").addEventListener("click", async () => {
     applyPlaybackUpdate(await invoke("cycle_repeat"));
   });
-  document.getElementById("btn-mute").addEventListener("click", async () => {
-    applyPlaybackUpdate(await invoke("toggle_mute"));
-  });
+  document.getElementById("btn-mute").addEventListener("click", () => callbacks.toggleMute());
 
-  // Seek slider
   const seekEl = document.getElementById("seek-slider");
   seekEl.addEventListener("pointerdown", () => {
     state.isSeeking = true;
@@ -874,7 +1217,6 @@ function bindShellEvents() {
     await callbacks.seekTo(target);
   });
 
-  // Volume slider
   const volEl = document.getElementById("volume-slider");
   volEl.addEventListener("input", async () => {
     const pct = Number(volEl.value);
@@ -882,7 +1224,7 @@ function bindShellEvents() {
     applyPlaybackUpdate(await invoke("set_volume", { volume: pct / 100 }));
   });
 
-  // Modals close (delegated so dynamically rendered modal buttons always work)
+  // Delegated modal close
   document.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-close]");
     if (!btn) return;
@@ -901,7 +1243,7 @@ function bindShellEvents() {
     });
   });
 
-  // Save playlist
+  // Save playlist (single or batch tracks!)
   document.getElementById("btn-save-playlist").addEventListener("click", async () => {
     const name = document.getElementById("pl-name-input").value.trim();
     const description = document.getElementById("pl-desc-input").value.trim();
@@ -914,13 +1256,14 @@ function bindShellEvents() {
       toast("Playlist actualizada");
     } else {
       const pl = await invoke("create_playlist", { name, description });
-      if (pendingTrackForNewPlaylist) {
-        await invoke("add_track_to_playlist", {
+      if (pendingTracksForNewPlaylist.length > 0) {
+        const added = await invoke("add_tracks_to_playlist", {
           playlistId: pl.id,
-          trackId: pendingTrackForNewPlaylist,
+          trackIds: pendingTracksForNewPlaylist,
         });
-        pendingTrackForNewPlaylist = null;
-        toast(`Playlist "${pl.name}" creada con la canción`);
+        pendingTracksForNewPlaylist = [];
+        clearSelection();
+        toast(`Playlist "${pl.name}" creada con ${added} ${added === 1 ? "canción" : "canciones"}`);
       } else {
         toast(`Playlist "${pl.name}" creada`);
       }
@@ -944,12 +1287,12 @@ function bindShellEvents() {
     setLibrary(snap);
     invalidatePlayerCache();
     invalidateCanvasCache();
+    invalidateMiniCache();
     renderAll(true);
     document.getElementById("modal-track-edit").classList.remove("open");
     toast("Datos de la canción actualizados");
   });
 
-  // Close context menu on any outside click
   window.addEventListener("click", (e) => {
     if (
       !e.target.closest("#context-menu") &&
@@ -959,55 +1302,56 @@ function bindShellEvents() {
       !e.target.closest("#player-add-playlist") &&
       !e.target.closest("#player-more") &&
       !e.target.closest("#canvas-add-pl-btn") &&
-      !e.target.closest("#canvas-more-btn")
+      !e.target.closest("#canvas-more-btn") &&
+      !e.target.closest("#sel-add-playlist")
     ) {
       closeContextMenu();
     }
   });
 
-  // Keyboard shortcuts
   window.addEventListener("keydown", (e) => {
     const inInput =
       e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.isContentEditable;
 
     if (e.key === "Escape") {
       closeContextMenu();
-      document.querySelectorAll(".modal-backdrop.open").forEach((m) => m.classList.remove("open"));
+      document.querySelectorAll(".modal-backdrop.open").forEach((m) => {
+        m.querySelectorAll("video").forEach((v) => v.pause());
+        m.classList.remove("open");
+      });
       if (state.fullscreenCanvas) callbacks.toggleCinema(false);
+      else if (state.selectedTrackIds.size > 0 || state.selectMode) clearSelection();
       return;
     }
     if (inInput) return;
 
-    if (e.code === "Space") {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "m") {
+      e.preventDefault();
+      callbacks.toggleMiniPlayer(!state.miniPlayer);
+    } else if (e.code === "Space") {
       e.preventDefault();
       callbacks.togglePlayPause();
     } else if (e.key === "/" && !e.ctrlKey) {
       e.preventDefault();
       searchInput.focus();
     } else if (e.key.toLowerCase() === "m") {
-      invoke("toggle_mute").then(applyPlaybackUpdate);
+      callbacks.toggleMute();
     } else if (e.key.toLowerCase() === "f") {
       callbacks.toggleCinema(!state.fullscreenCanvas);
     } else if (e.key.toLowerCase() === "l") {
       const t = getCurrentTrack();
       if (t) callbacks.toggleLike(t.id);
     } else if (e.key === "ArrowRight") {
-      if (e.ctrlKey) {
-        callbacks.nextTrack();
-      } else {
-        callbacks.seekTo((state.playback.position_secs || 0) + 5);
-      }
+      if (e.ctrlKey) callbacks.nextTrack();
+      else callbacks.seekTo((state.playback.position_secs || 0) + 5);
     } else if (e.key === "ArrowLeft") {
-      if (e.ctrlKey) {
-        callbacks.prevTrack();
-      } else {
-        callbacks.seekTo(Math.max(0, (state.playback.position_secs || 0) - 5));
-      }
+      if (e.ctrlKey) callbacks.prevTrack();
+      else callbacks.seekTo(Math.max(0, (state.playback.position_secs || 0) - 5));
     }
   });
 }
 
-// ======================= Native Drag & Drop (Videos for Canvas!) =======================
+// ======================= Native Drag & Drop & Tauri Events =======================
 async function bindTauriEvents() {
   if (!tauriEvent) return;
 
@@ -1019,6 +1363,7 @@ async function bindTauriEvents() {
     setLibrary(ev.payload);
     invalidatePlayerCache();
     invalidateCanvasCache();
+    invalidateMiniCache();
     renderAll(true);
   });
 
@@ -1026,6 +1371,13 @@ async function bindTauriEvents() {
     state.updateProgress = ev.payload;
     if (state.view.type === "settings") {
       renderMainView(document.getElementById("main-scroll"), callbacks);
+    }
+  });
+
+  await tauriEvent.listen("download-progress", (ev) => {
+    state.downloadProgress = ev.payload;
+    if (document.getElementById("modal-download")?.classList.contains("open")) {
+      renderQuickDownloadModal(callbacks);
     }
   });
 
@@ -1064,7 +1416,6 @@ async function bindTauriEvents() {
         toast(`No se pudo abrir el video: ${e}`, "err");
       }
     } else {
-      // Maybe dropped an audio file or folder — rescan!
       await callbacks.rescanLibrary();
     }
   });

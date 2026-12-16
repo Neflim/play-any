@@ -1,3 +1,4 @@
+use crate::audio::dsp::AudioDsp;
 use anyhow::{Context, Result, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream, StreamConfig};
@@ -6,7 +7,7 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
@@ -34,12 +35,21 @@ pub struct AudioSnapshot {
     pub codec_active: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct DspConfigAtomic {
+    eq_enabled: bool,
+    eq_bands: [f32; 10],
+    loudness_normalize: bool,
+    revision: u64,
+}
+
 enum EngineCommand {
     LoadAndPlay {
         path: PathBuf,
         codec_label: String,
         known_duration: f64,
         auto_play: bool,
+        crossfade: bool,
     },
     Stop,
     Seek(f64),
@@ -49,6 +59,10 @@ enum EngineCommand {
 struct SharedAudioBuffer {
     /// Interleaved stereo `f32` frames at `device_sample_rate`.
     samples: Mutex<VecDeque<f32>>,
+    /// Optional outgoing track tail blended smoothly during crossfade transitions!
+    fade_out_tail: Mutex<VecDeque<f32>>,
+    fade_total_frames: AtomicU64,
+    fade_remaining_frames: AtomicU64,
     has_active_track: AtomicBool,
     is_playing: AtomicBool,
     decoder_eof: AtomicBool,
@@ -57,19 +71,31 @@ struct SharedAudioBuffer {
     duration_ms: AtomicU64,
     rms_left_bits: AtomicU32,
     rms_right_bits: AtomicU32,
-    /// Tracks how many output frames have been played since the last position anchor.
     played_frames_since_anchor: AtomicU64,
     anchor_position_ms: AtomicU64,
     device_sample_rate: AtomicU32,
     active_codec: Mutex<Option<String>>,
-    /// Signals that the active track has finished draining to speakers.
     track_finished_notified: AtomicBool,
+    crossfade_secs: AtomicU8,
+    dsp_config: Mutex<DspConfigAtomic>,
+    dsp_reset_flag: AtomicBool,
 }
 
 impl SharedAudioBuffer {
-    fn new(device_sample_rate: u32, volume: f32, muted: bool) -> Self {
+    fn new(
+        device_sample_rate: u32,
+        volume: f32,
+        muted: bool,
+        eq_enabled: bool,
+        eq_bands: [f32; 10],
+        loudness_normalize: bool,
+        crossfade_secs: u8,
+    ) -> Self {
         Self {
-            samples: Mutex::new(VecDeque::with_capacity(device_sample_rate as usize * 2)),
+            samples: Mutex::new(VecDeque::with_capacity(device_sample_rate as usize * 4)),
+            fade_out_tail: Mutex::new(VecDeque::new()),
+            fade_total_frames: AtomicU64::new(0),
+            fade_remaining_frames: AtomicU64::new(0),
             has_active_track: AtomicBool::new(false),
             is_playing: AtomicBool::new(false),
             decoder_eof: AtomicBool::new(false),
@@ -83,6 +109,14 @@ impl SharedAudioBuffer {
             device_sample_rate: AtomicU32::new(device_sample_rate),
             active_codec: Mutex::new(None),
             track_finished_notified: AtomicBool::new(true),
+            crossfade_secs: AtomicU8::new(crossfade_secs.min(8)),
+            dsp_config: Mutex::new(DspConfigAtomic {
+                eq_enabled,
+                eq_bands,
+                loudness_normalize,
+                revision: 1,
+            }),
+            dsp_reset_flag: AtomicBool::new(false),
         }
     }
 
@@ -91,7 +125,6 @@ impl SharedAudioBuffer {
             return 0.0;
         }
         let v = f32::from_bits(self.volume_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0);
-        // Perceptual volume curve (feels natural like Spotify)
         v.powf(1.85)
     }
 
@@ -111,19 +144,27 @@ impl SharedAudioBuffer {
     }
 }
 
-/// Holds the pure-Rust audio playback engine (Symphonia 0.6 + `symphonia-opus` + CPAL).
+/// Holds the pure-Rust audio playback engine (Symphonia 0.6 + `symphonia-opus` + CPAL + 10-band EQ + Loudness + Crossfade).
 pub struct AudioEngine {
     cmd_tx: Sender<EngineCommand>,
     shared: Arc<SharedAudioBuffer>,
     _stream: Option<Stream>,
 }
 
-// `cpal::Stream` is kept alive inside the audio engine owner (wrapped behind Mutex in Tauri state).
 unsafe impl Send for AudioEngine {}
 unsafe impl Sync for AudioEngine {}
 
+pub struct EngineInitOptions {
+    pub volume: f32,
+    pub muted: bool,
+    pub eq_enabled: bool,
+    pub eq_bands: [f32; 10],
+    pub loudness_normalize: bool,
+    pub crossfade_secs: u8,
+}
+
 impl AudioEngine {
-    pub fn new<F>(initial_volume: f32, initial_muted: bool, on_track_ended: F) -> Result<Self>
+    pub fn new<F>(opts: EngineInitOptions, on_track_ended: F) -> Result<Self>
     where
         F: Fn() + Send + Sync + 'static,
     {
@@ -142,8 +183,12 @@ impl AudioEngine {
 
         let shared = Arc::new(SharedAudioBuffer::new(
             device_rate,
-            initial_volume,
-            initial_muted,
+            opts.volume,
+            opts.muted,
+            opts.eq_enabled,
+            opts.eq_bands,
+            opts.loudness_normalize,
+            opts.crossfade_secs,
         ));
         let on_ended: Arc<dyn Fn() + Send + Sync> = Arc::new(on_track_ended);
 
@@ -180,11 +225,16 @@ impl AudioEngine {
         codec_label: String,
         known_duration: f64,
         auto_play: bool,
+        allow_crossfade: bool,
     ) -> Result<()> {
         if !path.is_file() {
             bail!("El archivo de audio no existe: {}", path.display());
         }
-        // Immediately reflect active intent so UI never flickers while decoder opens the file
+        let use_crossfade = allow_crossfade
+            && auto_play
+            && self.shared.crossfade_secs.load(Ordering::Relaxed) > 0
+            && self.shared.has_active_track.load(Ordering::Acquire);
+
         self.shared.has_active_track.store(true, Ordering::Release);
         self.shared.is_playing.store(auto_play, Ordering::Release);
         self.shared
@@ -198,12 +248,12 @@ impl AudioEngine {
                 codec_label,
                 known_duration,
                 auto_play,
+                crossfade: use_crossfade,
             })
             .map_err(|_| anyhow::anyhow!("El hilo de audio se detuvo inesperadamente"))?;
         Ok(())
     }
 
-    /// Synchronous, zero-latency play (no mpsc roundtrip race!).
     pub fn play(&self) -> bool {
         if self.shared.has_active_track.load(Ordering::Acquire) {
             self.shared.is_playing.store(true, Ordering::Release);
@@ -213,12 +263,10 @@ impl AudioEngine {
         }
     }
 
-    /// Synchronous, zero-latency pause (CPAL callback fades out smoothly immediately).
     pub fn pause(&self) {
         self.shared.is_playing.store(false, Ordering::Release);
     }
 
-    /// Atomically toggles play/pause and returns `(now_playing, position_secs)`.
     pub fn toggle_play_pause(&self) -> (bool, f64) {
         if !self.shared.has_active_track.load(Ordering::Acquire) {
             return (false, 0.0);
@@ -240,7 +288,6 @@ impl AudioEngine {
 
     pub fn seek(&self, secs: f64) {
         let clamped = secs.max(0.0);
-        // Optimistically update anchor right away so UI scrubber doesn't jump back for 1 frame
         self.shared.set_anchor(clamped);
         let _ = self.cmd_tx.send(EngineCommand::Seek(clamped));
     }
@@ -254,6 +301,20 @@ impl AudioEngine {
 
     pub fn set_muted(&self, muted: bool) {
         self.shared.muted.store(muted, Ordering::Relaxed);
+    }
+
+    pub fn set_dsp(&self, eq_enabled: bool, eq_bands: [f32; 10], loudness_normalize: bool) {
+        let mut cfg = self.shared.dsp_config.lock();
+        cfg.eq_enabled = eq_enabled;
+        cfg.eq_bands = eq_bands;
+        cfg.loudness_normalize = loudness_normalize;
+        cfg.revision = cfg.revision.wrapping_add(1);
+    }
+
+    pub fn set_crossfade_secs(&self, secs: u8) {
+        self.shared
+            .crossfade_secs
+            .store(secs.min(8), Ordering::Relaxed);
     }
 
     pub fn snapshot(&self) -> AudioSnapshot {
@@ -282,6 +343,24 @@ struct RenderState {
     play_ramp: f32,
     last_l: f32,
     last_r: f32,
+    dsp: AudioDsp,
+    dsp_revision: u64,
+}
+
+impl RenderState {
+    fn new(sample_rate: u32, init_gain: f32, init_dsp: DspConfigAtomic) -> Self {
+        let mut dsp = AudioDsp::new(sample_rate);
+        dsp.update_eq(init_dsp.eq_enabled, init_dsp.eq_bands);
+        dsp.set_normalize(init_dsp.loudness_normalize);
+        Self {
+            smooth_gain: init_gain,
+            play_ramp: 0.0,
+            last_l: 0.0,
+            last_r: 0.0,
+            dsp,
+            dsp_revision: init_dsp.revision,
+        }
+    }
 }
 
 fn build_cpal_stream(
@@ -297,14 +376,12 @@ fn build_cpal_stream(
     };
 
     let init_gain = shared.effective_gain();
+    let init_dsp = *shared.dsp_config.lock();
+    let rate = config.sample_rate;
+
     let stream = match format {
         SampleFormat::F32 => {
-            let mut rstate = RenderState {
-                smooth_gain: init_gain,
-                play_ramp: 0.0,
-                last_l: 0.0,
-                last_r: 0.0,
-            };
+            let mut rstate = RenderState::new(rate, init_gain, init_dsp);
             device.build_output_stream(
                 config,
                 move |data: &mut [f32], _| {
@@ -315,12 +392,7 @@ fn build_cpal_stream(
             )?
         }
         SampleFormat::I16 => {
-            let mut rstate = RenderState {
-                smooth_gain: init_gain,
-                play_ramp: 0.0,
-                last_l: 0.0,
-                last_r: 0.0,
-            };
+            let mut rstate = RenderState::new(rate, init_gain, init_dsp);
             let mut scratch = Vec::new();
             device.build_output_stream(
                 config,
@@ -336,12 +408,7 @@ fn build_cpal_stream(
             )?
         }
         SampleFormat::U16 => {
-            let mut rstate = RenderState {
-                smooth_gain: init_gain,
-                play_ramp: 0.0,
-                last_l: 0.0,
-                last_r: 0.0,
-            };
+            let mut rstate = RenderState::new(rate, init_gain, init_dsp);
             let mut scratch = Vec::new();
             device.build_output_stream(
                 config,
@@ -373,8 +440,19 @@ fn fill_output_f32(
     let ch = device_channels.max(1);
     let playing = shared.is_playing.load(Ordering::Acquire);
     let target_gain = shared.effective_gain();
-    // ~8ms ramp at 48kHz (~384 frames) prevents clicks on pause/resume
     let ramp_step = 1.0 / 384.0;
+
+    // Non-blocking sync of EQ / loudness config into real-time audio thread
+    if let Some(cfg) = shared.dsp_config.try_lock()
+        && cfg.revision != rstate.dsp_revision
+    {
+        rstate.dsp.update_eq(cfg.eq_enabled, cfg.eq_bands);
+        rstate.dsp.set_normalize(cfg.loudness_normalize);
+        rstate.dsp_revision = cfg.revision;
+    }
+    if shared.dsp_reset_flag.swap(false, Ordering::AcqRel) {
+        rstate.dsp.reset_for_new_track();
+    }
 
     if !playing && rstate.play_ramp <= 0.0001 {
         rstate.play_ramp = 0.0;
@@ -386,7 +464,6 @@ fn fill_output_f32(
     }
 
     if !playing {
-        // Gentle click-free fade-out on pause without consuming queued frames
         let frames_requested = out.len() / ch;
         for frame_idx in 0..frames_requested {
             rstate.play_ramp = (rstate.play_ramp - ramp_step).max(0.0);
@@ -403,6 +480,10 @@ fn fill_output_f32(
         return;
     };
 
+    let mut fade_tail = shared.fade_out_tail.try_lock();
+    let fade_total = shared.fade_total_frames.load(Ordering::Relaxed);
+    let mut fade_rem = shared.fade_remaining_frames.load(Ordering::Relaxed);
+
     let frames_requested = out.len() / ch;
     let mut frames_rendered = 0u64;
     let mut sum_sq_l = 0.0f32;
@@ -414,12 +495,34 @@ fn fill_output_f32(
         let g = rstate.smooth_gain * rstate.play_ramp;
 
         if queue.len() >= 2 {
-            let raw_l = queue.pop_front().unwrap_or(0.0);
-            let raw_r = queue.pop_front().unwrap_or(0.0);
-            let l = raw_l * g;
-            let r = raw_r * g;
-            rstate.last_l = raw_l * rstate.smooth_gain;
-            rstate.last_r = raw_r * rstate.smooth_gain;
+            let mut raw_l = queue.pop_front().unwrap_or(0.0);
+            let mut raw_r = queue.pop_front().unwrap_or(0.0);
+
+            // Equal-power crossfade blend when transitioning between tracks
+            if fade_rem > 0 && fade_total > 0 {
+                let progress = 1.0 - (fade_rem as f32 / fade_total as f32);
+                let in_gain = (progress * std::f32::consts::FRAC_PI_2).sin();
+                let out_gain = (progress * std::f32::consts::FRAC_PI_2).cos();
+                let (ol, or) = if let Some(ref mut tail) = fade_tail
+                    && tail.len() >= 2
+                {
+                    (
+                        tail.pop_front().unwrap_or(0.0),
+                        tail.pop_front().unwrap_or(0.0),
+                    )
+                } else {
+                    (0.0, 0.0)
+                };
+                raw_l = raw_l * in_gain + ol * out_gain;
+                raw_r = raw_r * in_gain + or * out_gain;
+                fade_rem -= 1;
+            }
+
+            let (proc_l, proc_r) = rstate.dsp.process_frame(raw_l, raw_r);
+            let l = proc_l * g;
+            let r = proc_r * g;
+            rstate.last_l = proc_l * rstate.smooth_gain;
+            rstate.last_r = proc_r * rstate.smooth_gain;
             frames_rendered += 1;
 
             sum_sq_l += l * l;
@@ -431,7 +534,16 @@ fn fill_output_f32(
         }
     }
 
-    let queue_empty = queue.len() < 2;
+    shared.fade_remaining_frames.store(fade_rem, Ordering::Relaxed);
+    if fade_rem == 0
+        && let Some(ref mut tail) = fade_tail
+        && !tail.is_empty()
+    {
+        tail.clear();
+    }
+
+    let remaining_samples = queue.len();
+    drop(fade_tail);
     drop(queue);
 
     if frames_rendered > 0 {
@@ -450,11 +562,22 @@ fn fill_output_f32(
         decay_rms(shared);
     }
 
-    if queue_empty
+    // Trigger next track either right at EOF or `crossfade_secs` before EOF when crossfade is enabled!
+    let cf_secs = shared.crossfade_secs.load(Ordering::Relaxed) as u64;
+    let rate = shared.device_sample_rate.load(Ordering::Relaxed) as u64;
+    let trigger_samples_threshold = if cf_secs > 0 {
+        (cf_secs * rate * 2) as usize
+    } else {
+        2
+    };
+
+    if remaining_samples <= trigger_samples_threshold
         && shared.decoder_eof.load(Ordering::Acquire)
         && !shared.track_finished_notified.swap(true, Ordering::AcqRel)
     {
-        shared.is_playing.store(false, Ordering::Release);
+        if cf_secs == 0 {
+            shared.is_playing.store(false, Ordering::Release);
+        }
         let cb = Arc::clone(on_ended);
         std::thread::spawn(move || {
             cb();
@@ -497,9 +620,6 @@ struct ActiveStream {
     decode_scratch: Vec<f32>,
 }
 
-/// High-quality lightweight stereo resampler:
-/// - Bit-exact direct pass-through when `src_rate == dst_rate` (e.g. Opus 48 kHz on 48 kHz WASAPI!).
-/// - Smooth Catmull-Rom cubic interpolation when resampling (e.g. 44.1 kHz or 96 kHz FLAC to 48 kHz).
 struct StereoResampler {
     src_rate: u32,
     dst_rate: u32,
@@ -534,7 +654,6 @@ impl StereoResampler {
         }
         let frames = interleaved.len() / src_channels;
 
-        // Fast bit-exact pass-through path (Opus 48 kHz -> 48 kHz output, or 44.1 -> 44.1!)
         if self.src_rate == self.dst_rate {
             out.reserve(frames * 2);
             for i in 0..frames {
@@ -614,7 +733,6 @@ fn hermite4(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
 fn build_codec_registry() -> CodecRegistry {
     let mut registry = CodecRegistry::new();
     symphonia::default::register_enabled_codecs(&mut registry);
-    // Register pure-Rust RFC 6716 / RFC 7845 / RFC 8251 Opus decoder!
     registry.register_audio_decoder_at_tier::<OpusDecoder>(Tier::Fallback);
     registry
 }
@@ -690,10 +808,13 @@ fn decoder_loop(
     let codecs = build_codec_registry();
     let mut active: Option<ActiveStream> = None;
     let mut resampled_chunk: Vec<f32> = Vec::with_capacity(8192);
-    // Keep ~0.6 seconds of stereo audio buffered ahead of the output callback
-    let max_buffer_samples = (device_rate as usize) * 2 * 3 / 5;
 
     loop {
+        // Keep enough audio buffered ahead so crossfade up to 8s has full outgoing tail!
+        let cf_secs = shared.crossfade_secs.load(Ordering::Relaxed) as usize;
+        let buffer_secs = (cf_secs + 1).max(1);
+        let max_buffer_samples = (device_rate as usize) * 2 * buffer_secs;
+
         let mut should_break = false;
         let handle_cmd = |cmd: EngineCommand, active: &mut Option<ActiveStream>| -> bool {
             match cmd {
@@ -702,8 +823,39 @@ fn decoder_loop(
                     codec_label,
                     known_duration,
                     auto_play,
+                    crossfade,
                 } => {
-                    shared.samples.lock().clear();
+                    if crossfade {
+                        let mut q = shared.samples.lock();
+                        let mut tail = shared.fade_out_tail.lock();
+                        tail.clear();
+                        let target_frames =
+                            (shared.crossfade_secs.load(Ordering::Relaxed) as u64) * (device_rate as u64);
+                        let avail_frames = (q.len() / 2) as u64;
+                        let fade_frames = target_frames.min(avail_frames);
+                        if fade_frames > 1000 {
+                            let samples_to_move = (fade_frames as usize) * 2;
+                            for _ in 0..samples_to_move {
+                                if let Some(s) = q.pop_front() {
+                                    tail.push_back(s);
+                                }
+                            }
+                            shared.fade_total_frames.store(fade_frames, Ordering::Relaxed);
+                            shared
+                                .fade_remaining_frames
+                                .store(fade_frames, Ordering::Relaxed);
+                        } else {
+                            shared.fade_total_frames.store(0, Ordering::Relaxed);
+                            shared.fade_remaining_frames.store(0, Ordering::Relaxed);
+                        }
+                        q.clear();
+                    } else {
+                        shared.fade_remaining_frames.store(0, Ordering::Relaxed);
+                        shared.fade_out_tail.lock().clear();
+                        shared.samples.lock().clear();
+                    }
+
+                    shared.dsp_reset_flag.store(true, Ordering::Release);
                     shared.decoder_eof.store(false, Ordering::Release);
                     shared.track_finished_notified.store(false, Ordering::Release);
                     shared.set_anchor(0.0);
@@ -738,6 +890,8 @@ fn decoder_loop(
                 EngineCommand::Stop => {
                     shared.is_playing.store(false, Ordering::Release);
                     shared.has_active_track.store(false, Ordering::Release);
+                    shared.fade_remaining_frames.store(0, Ordering::Relaxed);
+                    shared.fade_out_tail.lock().clear();
                     shared.samples.lock().clear();
                     shared.decoder_eof.store(false, Ordering::Release);
                     shared.track_finished_notified.store(true, Ordering::Release);
@@ -761,6 +915,8 @@ fn decoder_loop(
                             Ok(_) => {
                                 stream.decoder.reset();
                                 stream.resampler.reset();
+                                shared.fade_remaining_frames.store(0, Ordering::Relaxed);
+                                shared.fade_out_tail.lock().clear();
                                 shared.samples.lock().clear();
                                 shared.decoder_eof.store(false, Ordering::Release);
                                 shared.track_finished_notified.store(false, Ordering::Release);

@@ -32,6 +32,8 @@ pub struct Track {
     pub file_size_bytes: u64,
     pub modified_unix: u64,
     pub has_cover: bool,
+    #[serde(default)]
+    pub has_custom_cover: bool,
     pub cover_url: Option<String>,
     pub youtube_id: Option<String>,
     pub canvas_path: Option<String>,
@@ -48,6 +50,7 @@ pub struct ArtistSummary {
     pub track_count: usize,
     pub album_count: usize,
     pub cover_url: Option<String>,
+    pub has_custom_cover: bool,
     pub formats: Vec<String>,
 }
 
@@ -70,6 +73,10 @@ pub struct Playlist {
     pub description: String,
     pub track_ids: Vec<String>,
     pub created_at_unix: u64,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub collage_urls: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,6 +93,7 @@ pub struct LibrarySnapshot {
     pub preferred_download_any_format: Option<String>,
     pub ffmpeg_available: bool,
     pub ffmpeg_path: Option<String>,
+    pub ytdlp_available: bool,
     pub media_base_url: String,
     pub app_version: String,
 }
@@ -141,6 +149,21 @@ pub struct UpdateCheckResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateProgressEvent {
+    pub stage: String,
+    pub percent: f32,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuickDownloadRequest {
+    pub url: String,
+    /// "opus" | "flac" | "m4a" | "mp3"
+    pub format: String,
+    pub auto_canvas: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadProgressEvent {
     pub stage: String,
     pub percent: f32,
     pub detail: String,

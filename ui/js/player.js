@@ -214,7 +214,7 @@ export function renderQueuePanel(container, callbacks) {
                 .slice(0, 60)
                 .map(
                   ({ idx, track }) => `
-            <div class="queue-item" data-queue-play-id="${track.id}" data-queue-track-id="${track.id}">
+            <div class="queue-item" draggable="true" data-queue-idx="${idx}" data-queue-play-id="${track.id}" data-queue-track-id="${track.id}">
               <div class="track-thumb" style="width:36px;height:36px;">
                 ${track.cover_url ? `<img src="${mediaUrl(track.cover_url)}" alt="" />` : Icons.music}
               </div>
@@ -264,6 +264,40 @@ export function renderQueuePanel(container, callbacks) {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       callbacks.removeFromQueue(Number(btn.dataset.queueRemoveIdx));
+    });
+  });
+
+  // Drag & Drop queue reordering
+  let draggedQueueIdx = null;
+  container.querySelectorAll("[data-queue-idx]").forEach((el) => {
+    el.addEventListener("dragstart", () => {
+      draggedQueueIdx = Number(el.dataset.queueIdx);
+      el.classList.add("dragging");
+    });
+    el.addEventListener("dragend", () => {
+      el.classList.remove("dragging");
+      container.querySelectorAll(".drag-over-top,.drag-over-bottom").forEach((n) => {
+        n.classList.remove("drag-over-top", "drag-over-bottom");
+      });
+    });
+    el.addEventListener("dragover", (e) => {
+      if (draggedQueueIdx === null) return;
+      e.preventDefault();
+      const targetIdx = Number(el.dataset.queueIdx);
+      el.classList.toggle("drag-over-top", targetIdx < draggedQueueIdx);
+      el.classList.toggle("drag-over-bottom", targetIdx > draggedQueueIdx);
+    });
+    el.addEventListener("dragleave", () => {
+      el.classList.remove("drag-over-top", "drag-over-bottom");
+    });
+    el.addEventListener("drop", (e) => {
+      e.preventDefault();
+      const targetIdx = Number(el.dataset.queueIdx);
+      el.classList.remove("drag-over-top", "drag-over-bottom");
+      if (draggedQueueIdx !== null && draggedQueueIdx !== targetIdx) {
+        callbacks.reorderQueue(draggedQueueIdx, targetIdx);
+      }
+      draggedQueueIdx = null;
     });
   });
 }

@@ -1,3 +1,4 @@
+use play_any_lib::audio::dsp::AudioDsp;
 use play_any_lib::canvas::{VideoIndex, extract_youtube_id, probe_video, trim_canvas_clip};
 use play_any_lib::config::find_ffmpeg_binary;
 use play_any_lib::library::metadata::read_track_metadata;
@@ -59,6 +60,28 @@ fn decode_entire_file_frames(path: &Path) -> usize {
         total_frames += decoded.frames();
     }
     total_frames
+}
+
+#[test]
+fn verifies_10_band_eq_loudness_and_soft_limiter() {
+    let mut dsp = AudioDsp::new(48_000);
+    // Flat bypass stays exact within soft limiter range
+    let (l, r) = dsp.process_frame(0.5, -0.5);
+    assert!((l - 0.5).abs() < 1e-5);
+    assert!((r + 0.5).abs() < 1e-5);
+
+    // Bass boost + loud input stays finite and strictly protected under 1.0 by soft limiter
+    dsp.update_eq(true, [12.0, 10.0, 6.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0]);
+    dsp.set_normalize(true);
+    let mut max_abs = 0.0f32;
+    for i in 0..4800 {
+        let phase = 2.0 * std::f32::consts::PI * 60.0 * (i as f32) / 48_000.0;
+        let sample = phase.sin() * 0.9;
+        let (ol, or) = dsp.process_frame(sample, sample);
+        assert!(ol.is_finite() && or.is_finite());
+        max_abs = max_abs.max(ol.abs()).max(or.abs());
+    }
+    assert!(max_abs > 0.1 && max_abs <= 1.0, "unexpected peak: {max_abs}");
 }
 
 #[test]
