@@ -12,3 +12,11 @@ desktop.ini
 *.log
 .vscode/
 .idea/
+
+# Android Gradle build & local SDK path
+/android/local.properties
+/android/.gradle
+/android/build
+/android/app/build
+/android/.idea
+/android/captures

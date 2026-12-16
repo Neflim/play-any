@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Play Any</string>
+    <string name="widget_name">Play Any · Reproductor</string>
+    <string name="widget_description">Controlá tu música Opus/FLAC desde la pantalla de inicio</string>
+</resources>

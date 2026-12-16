@@ -50,7 +50,22 @@ Reproductor de música de escritorio en **Rust** + **Tauri v2**, diseñado para 
 | `Ctrl+Clic` / `Shift+Clic` | Selección múltiple de canciones |
 | `Esc` | Cerrar vista inmersiva, modales o selección |
 
-## Compilar y ejecutar
+## Play Any para Android (`android/` — nuevo en v0.6.0)
+
+Versión nativa en **Kotlin + Jetpack Compose + Media3 (ExoPlayer)** dentro de [`android/`](android/):
+
+- **Reproductor Vinilo Retro táctil**: al elegir una canción se abre la pantalla completa con portada circular dentro del disco vinilo giratorio a 33⅓ RPM (con inercia real al pausar/reanudar), brazo animado y **barra de progreso circular de punta a punta (270°)**. Arrastrá sobre el anillo o girá directamente la portada para adelantar/retroceder; tocá el disco para Play/Pausa.
+- **4 diseños móviles + 8 gamas de colores** (intercambiables en vivo): *Vinilo Retro, Estudio Clásico, Isla Flotante, Barra Superior* + paleta dinámica **Camaleón (Portada)**.
+- **Audio Opus & FLAC nativo en segundo plano** (`MediaSessionService`), ecualizador con 6 presets, playlists con collage 2×2, portadas y videos **Canvas en loop**, y **Widget de pantalla de inicio** (*Play Any · Reproductor*).
+
+### Compilar APK de Android
+
+```powershell
+cd android
+.\gradlew.bat testDebugUnitTest assembleRelease
+```
+
+## Compilar y ejecutar (Windows PC)
 
 ```powershell
 cargo clippy --all-targets -- -D warnings
