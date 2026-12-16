@@ -50,6 +50,7 @@
                 <action android:name="com.neflim.playany.WIDGET_PLAY_PAUSE" />
                 <action android:name="com.neflim.playany.WIDGET_NEXT" />
                 <action android:name="com.neflim.playany.WIDGET_PREV" />
+                <action android:name="com.neflim.playany.WIDGET_TOGGLE_LIKE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

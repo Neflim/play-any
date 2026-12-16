@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="146dp"
+    android:viewportWidth="320"
+    android:viewportHeight="146">
+    <!-- Card background -->
+    <path
+        android:fillColor="#14151A"
+        android:pathData="M22,2 L298,2 A20,20 0 0,1 318,22 L318,124 A20,20 0 0,1 298,144 L22,144 A20,20 0 0,1 2,124 L2,22 A20,20 0 0,1 22,2 Z" />
+    <!-- Cover placeholder -->
+    <path
+        android:fillColor="#23252F"
+        android:pathData="M24,18 L72,18 A10,10 0 0,1 82,28 L82,76 A10,10 0 0,1 72,86 L24,86 A10,10 0 0,1 14,76 L14,28 A10,10 0 0,1 24,18 Z" />
+    <!-- Accent disc icon on cover -->
+    <path
+        android:fillColor="#1ED760"
+        android:pathData="M48,34 A18,18 0 1,0 48,70 A18,18 0 1,0 48,34 Z" />
+    <path
+        android:fillColor="#08160C"
+        android:pathData="M43,43 L57,52 L43,61 Z" />
+    <!-- Badge & Title bars -->
+    <path android:fillColor="#381ED760" android:pathData="M96,22 L152,22 L152,34 L96,34 Z" />
+    <path android:fillColor="#F5F5F7" android:pathData="M96,44 L244,44 L244,56 L96,56 Z" />
+    <path android:fillColor="#9CA3AF" android:pathData="M96,64 L196,64 L196,74 L96,74 Z" />
+    <!-- Progress bar -->
+    <path android:fillColor="#33FFFFFF" android:pathData="M16,96 L304,96 L304,101 L16,101 Z" />
+    <path android:fillColor="#1ED760" android:pathData="M16,96 L186,96 L186,101 L16,101 Z" />
+    <!-- Play circle -->
+    <path android:fillColor="#1ED760" android:pathData="M160,107 A16,16 0 1,0 160,139 A16,16 0 1,0 160,107 Z" />
+    <path android:fillColor="#04150A" android:pathData="M155,115 L169,123 L155,131 Z" />
+</vector>

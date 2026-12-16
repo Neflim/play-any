@@ -2,17 +2,18 @@
 <html lang="es">
 <head>
   <meta charset="utf-8" />
-  <title>Play Any Menu</title>
+  <title>Play Any · Reproductor multimedia</title>
   <style>
     :root {
-      --menu-bg: #23262e;
-      --menu-border: rgba(255, 255, 255, 0.14);
-      --menu-sep: rgba(255, 255, 255, 0.1);
-      --menu-text: #e6e8ec;
-      --menu-muted: #98a0ad;
-      --menu-hover-bg: #dcdde1;
-      --menu-hover-fg: #14161a;
+      --bg-bar: #1e2024;
+      --bg-menu: #23262e;
+      --border: rgba(255, 255, 255, 0.12);
+      --sep: rgba(255, 255, 255, 0.1);
+      --text: #f3f4f6;
+      --muted: #9ca3af;
       --accent: #1ed760;
+      --grad-a: #1a2433;
+      --grad-b: #103b31;
     }
 
     * {
@@ -27,147 +28,348 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: var(--menu-bg);
-      color: var(--menu-text);
-      font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+      background: var(--bg-bar);
+      color: var(--text);
+      font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
       font-size: 13px;
       -webkit-font-smoothing: antialiased;
     }
 
-    .tray-shell {
-      width: 100%;
-      min-height: 100%;
-      background: var(--menu-bg);
-      border: 1px solid var(--menu-border);
-      padding: 6px 0;
-      display: flex;
-      flex-direction: column;
-    }
-
-    /* Compact Now Playing Header */
-    .now-strip {
-      display: flex;
-      align-items: center;
-      gap: 9px;
-      padding: 7px 14px 9px;
-      background: rgba(0, 0, 0, 0.18);
-      border-bottom: 1px solid var(--menu-sep);
-      margin-bottom: 4px;
-    }
-    .now-cover {
-      width: 30px;
-      height: 30px;
-      border-radius: 5px;
-      overflow: hidden;
-      flex-shrink: 0;
-      background: #14161b;
-      display: grid;
-      place-items: center;
-    }
-    .now-cover img {
+    .flyout-shell {
       width: 100%;
       height: 100%;
-      object-fit: cover;
-    }
-    .now-meta {
-      flex: 1;
-      min-width: 0;
       display: flex;
       flex-direction: column;
-    }
-    .now-title {
-      font-size: 12.5px;
-      font-weight: 700;
-      color: #ffffff;
-      white-space: nowrap;
+      border: 1px solid var(--border);
+      background: var(--bg-bar);
       overflow: hidden;
-      text-overflow: ellipsis;
     }
-    .now-artist {
-      font-size: 11px;
-      color: var(--menu-muted);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .now-ctrls {
+
+    /* Header bar: < Reproductor multimedia + Pin button */
+    .flyout-header {
+      height: 44px;
+      padding: 0 10px 0 8px;
+      background: var(--bg-bar);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
       display: flex;
       align-items: center;
-      gap: 2px;
+      justify-content: space-between;
+      gap: 8px;
       flex-shrink: 0;
     }
-    .mini-btn {
-      width: 26px;
-      height: 26px;
-      border-radius: 50%;
+
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .hdr-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: 6px;
       border: none;
       background: transparent;
-      color: #e6e8ec;
+      color: #d4d7de;
       display: grid;
       place-items: center;
       cursor: pointer;
       transition: background 0.12s, color 0.12s;
+      flex-shrink: 0;
     }
-    .mini-btn:hover {
-      background: rgba(255, 255, 255, 0.14);
+    .hdr-btn:hover {
+      background: rgba(255, 255, 255, 0.1);
       color: #ffffff;
     }
-    .mini-btn.play {
-      background: var(--accent);
-      color: #08140b;
+    .hdr-btn.pinned {
+      background: rgba(255, 255, 255, 0.14);
+      color: var(--accent);
     }
-    .mini-btn.play:hover {
-      filter: brightness(1.08);
-    }
-    .mini-btn svg {
-      width: 14px;
-      height: 14px;
+    .hdr-btn svg {
+      width: 16px;
+      height: 16px;
       pointer-events: none;
     }
 
-    /* Steam-style full-bleed menu rows */
-    .menu-item {
+    .header-title {
+      font-size: 14.5px;
+      font-weight: 500;
+      color: #f3f4f6;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      cursor: pointer;
+    }
+
+    /* ---- VIEW 1: Media Player Flyout (exact ambient card layout) ---- */
+    .player-view {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+
+    .hero-stage {
+      flex: 1;
+      min-height: 0;
+      padding: 20px 20px 18px;
+      background: linear-gradient(135deg, var(--grad-a) 0%, var(--grad-b) 100%);
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      position: relative;
+      transition: background 0.35s ease;
+    }
+    .hero-stage::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(circle at 80% 85%, rgba(255, 255, 255, 0.08), transparent 60%);
+      pointer-events: none;
+    }
+
+    .hero-cover {
+      width: 146px;
+      height: 146px;
+      border-radius: 4px;
+      overflow: hidden;
+      flex-shrink: 0;
+      background: rgba(12, 14, 18, 0.72);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      position: relative;
+      z-index: 2;
+      transition: transform 0.16s ease;
+    }
+    .hero-cover:hover {
+      transform: scale(1.02);
+    }
+    .hero-cover img {
       width: 100%;
-      height: 32px;
-      padding: 0 16px;
+      height: 100%;
+      object-fit: cover;
+    }
+    .hero-cover svg {
+      width: 44px;
+      height: 44px;
+      color: rgba(255, 255, 255, 0.45);
+    }
+
+    .hero-meta {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      position: relative;
+      z-index: 2;
+    }
+    .hero-title {
+      font-size: 18.5px;
+      font-weight: 600;
+      color: #ffffff;
+      line-height: 1.22;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      text-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+      cursor: pointer;
+    }
+    .hero-artist {
+      font-size: 14px;
+      font-weight: 400;
+      color: rgba(255, 255, 255, 0.86);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .hero-album {
+      font-size: 12.5px;
+      font-weight: 400;
+      color: rgba(255, 255, 255, 0.64);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .hero-badge {
+      margin-top: 6px;
+      display: inline-block;
+      width: fit-content;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      padding: 2px 7px;
+      border-radius: 4px;
+      background: rgba(0, 0, 0, 0.32);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: rgba(255, 255, 255, 0.86);
+    }
+
+    /* Bottom Seekbar + Full Transport Deck */
+    .controls-deck {
+      background: var(--bg-bar);
+      padding: 12px 18px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .seek-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .time-txt {
+      font-size: 11.5px;
+      color: #c9cdd4;
+      font-variant-numeric: tabular-nums;
+      min-width: 34px;
+    }
+    .time-txt.right {
+      text-align: right;
+    }
+
+    .seek-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      flex: 1;
+      height: 4px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.22);
+      background-image: linear-gradient(var(--accent), var(--accent));
+      background-size: var(--pct, 0%) 100%;
+      background-repeat: no-repeat;
+      outline: none;
+      cursor: pointer;
+    }
+    .seek-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #2f333a;
+      border: 2px solid #9ea4b0;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+      transition: transform 0.12s, border-color 0.12s, background 0.12s;
+    }
+    .seek-slider:hover::-webkit-slider-thumb {
+      transform: scale(1.12);
+      border-color: #ffffff;
+      background: var(--accent);
+    }
+
+    .transport-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+    }
+
+    .t-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 6px;
       border: none;
       background: transparent;
-      color: var(--menu-text);
+      color: #8f96a3;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      transition: background 0.12s, color 0.12s, transform 0.1s;
+    }
+    .t-btn:hover {
+      background: rgba(255, 255, 255, 0.09);
+      color: #ffffff;
+    }
+    .t-btn.main-ctrl {
+      color: #ffffff;
+      width: 38px;
+      height: 38px;
+    }
+    .t-btn.play-main {
+      color: #ffffff;
+      width: 42px;
+      height: 42px;
+    }
+    .t-btn.active {
+      color: var(--accent);
+    }
+    .t-btn svg {
+      width: 18px;
+      height: 18px;
+      pointer-events: none;
+    }
+    .t-btn.main-ctrl svg {
+      width: 24px;
+      height: 24px;
+    }
+    .t-btn.play-main svg {
+      width: 26px;
+      height: 26px;
+    }
+
+    /* ---- VIEW 2: Steam-Style Quick Menu (Recent 5 + Shortcuts + Quit) ---- */
+    .menu-view {
+      flex: 1;
+      overflow-y: auto;
+      background: var(--bg-menu);
+      padding: 6px 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .menu-view::-webkit-scrollbar {
+      width: 5px;
+    }
+    .menu-view::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.16);
+      border-radius: 99px;
+    }
+
+    .menu-item {
+      width: 100%;
+      height: 31px;
+      padding: 0 15px;
+      border: none;
+      background: transparent;
+      color: #e6e8ec;
       font-family: inherit;
       font-size: 13px;
-      font-weight: 400;
       text-align: left;
       display: flex;
       align-items: center;
-      gap: 11px;
+      gap: 10px;
       cursor: pointer;
-      transition: background 0.08s ease, color 0.08s ease;
+      transition: background 0.08s, color 0.08s;
+      flex-shrink: 0;
     }
     .menu-item:hover {
-      background: var(--menu-hover-bg);
-      color: var(--menu-hover-fg);
-    }
-    .menu-item.track-item {
-      height: 34px;
+      background: #dcdde1;
+      color: #14161a;
     }
     .menu-item.playing .track-label {
       color: var(--accent);
       font-weight: 600;
     }
     .menu-item.playing:hover .track-label {
-      color: #091c10;
+      color: #0b1e10;
     }
 
     .track-thumb {
-      width: 22px;
-      height: 22px;
+      width: 21px;
+      height: 21px;
       border-radius: 3px;
       overflow: hidden;
       flex-shrink: 0;
       background: #14161b;
       display: grid;
       place-items: center;
-      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
     }
     .track-thumb img {
       width: 100%;
@@ -177,9 +379,8 @@
     .track-thumb svg {
       width: 12px;
       height: 12px;
-      color: var(--menu-muted);
+      color: var(--muted);
     }
-
     .track-label {
       flex: 1;
       min-width: 0;
@@ -187,40 +388,56 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
-
     .menu-badge {
       font-size: 9.5px;
       font-weight: 700;
       padding: 1px 5px;
       border-radius: 3px;
       background: rgba(255, 255, 255, 0.09);
-      color: var(--menu-muted);
+      color: var(--muted);
       flex-shrink: 0;
     }
     .menu-item:hover .menu-badge {
       background: rgba(0, 0, 0, 0.14);
       color: #1c1f24;
     }
-
     .menu-sep {
       height: 1px;
-      background: var(--menu-sep);
-      margin: 5px 12px;
+      background: var(--sep);
+      margin: 4px 12px;
+      flex-shrink: 0;
     }
   </style>
 </head>
 <body>
-  <div id="tray-shell" class="tray-shell"></div>
+  <div class="flyout-shell">
+    <header class="flyout-header" data-tauri-drag-region>
+      <div class="header-left">
+        <button id="btn-mode-switch" class="hdr-btn" title="Ver accesos rápidos y últimas canciones"></button>
+        <span id="header-title" class="header-title" data-tauri-drag-region>Reproductor multimedia</span>
+      </div>
+      <button id="btn-pin" class="hdr-btn" title="Fijar siempre encima"></button>
+    </header>
+
+    <div id="view-root" class="player-view"></div>
+  </div>
 
   <script>
     const core = window.__TAURI__?.core;
     const events = window.__TAURI__?.event;
 
     const SVG = {
+      back: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>`,
+      menu: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>`,
+      pin: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>`,
+      pinFilled: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 2a2 2 0 0 1 0 4 1 1 0 0 0-1 1v3.76a2 2 0 0 0 1.11 1.79l1.78.9A2 2 0 0 1 19 15.24V16a1 1 0 0 1-1 1h-5v5h-2v-5H6a1 1 0 0 1-1-1v-.76a2 2 0 0 1 1.11-1.79l1.78-.9A2 2 0 0 0 9 10.76V7a1 1 0 0 0-1-1 2 2 0 0 1 0-4h8z"/></svg>`,
       play: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7.05 3.606l13.49 7.788a.7.7 0 0 1 0 1.212L7.05 20.394A.7.7 0 0 1 6 19.788V4.212a.7.7 0 0 1 1.05-.606z"/></svg>`,
       pause: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M5.7 3a.7.7 0 0 0-.7.7v16.6a.7.7 0 0 0 .7.7h2.6a.7.7 0 0 0 .7-.7V3.7a.7.7 0 0 0-.7-.7H5.7zm10 0a.7.7 0 0 0-.7.7v16.6a.7.7 0 0 0 .7.7h2.6a.7.7 0 0 0 .7-.7V3.7a.7.7 0 0 0-.7-.7h-2.6z"/></svg>`,
       prev: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6.3 3a.7.7 0 0 1 .7.7v6.805l11.95-6.899a.7.7 0 0 1 1.05.606v15.576a.7.7 0 0 1-1.05.606L7 13.495V20.3a.7.7 0 0 1-.7.7H4.7a.7.7 0 0 1-.7-.7V3.7a.7.7 0 0 1 .7-.7h1.6z"/></svg>`,
       next: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M17.7 3a.7.7 0 0 0-.7.7v6.805L5.05 3.606A.7.7 0 0 0 4 4.212v15.576a.7.7 0 0 0 1.05.606L17 13.495V20.3a.7.7 0 0 0 .7.7h1.6a.7.7 0 0 0 .7-.7V3.7a.7.7 0 0 0-.7-.7h-1.6z"/></svg>`,
+      shuffle: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>`,
+      repeat: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>`,
+      repeatOne: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/><path d="M11 10h1v4"/></svg>`,
       music: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>`,
     };
 
@@ -234,6 +451,15 @@
       "ocean-blue": "#38bdf8",
       adaptive: "#1ed760",
     };
+
+    let mode = "player"; // "player" | "menu"
+    let pinned = false;
+    let lastData = null;
+    let isSeeking = false;
+    let lastCoverUrlForGrad = null;
+    let lastPlayState = null;
+    let lastRepeatState = null;
+    let lastRenderedTrackId = null;
 
     function esc(s) {
       return String(s || "")
@@ -249,40 +475,186 @@
       return `${base}${rel}`;
     }
 
+    function fmtTime(secs) {
+      const s = Math.max(0, Math.floor(Number(secs) || 0));
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return `${m}:${String(r).padStart(2, "0")}`;
+    }
+
+    function updateGradientFromCover(url) {
+      if (url === lastCoverUrlForGrad) return;
+      lastCoverUrlForGrad = url;
+      if (!url) {
+        document.documentElement.style.setProperty("--grad-a", "#1a2433");
+        document.documentElement.style.setProperty("--grad-b", "#103b31");
+        return;
+      }
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => {
+        try {
+          const c = document.createElement("canvas");
+          c.width = 16;
+          c.height = 16;
+          const ctx = c.getContext("2d");
+          ctx.drawImage(img, 0, 0, 16, 16);
+          const d = ctx.getImageData(0, 0, 16, 16).data;
+          // Sample top-left quadrant for grad-a and bottom-right for grad-b (just like Windows Media Flyout!)
+          let r1 = 0, g1 = 0, b1 = 0, n1 = 0;
+          let r2 = 0, g2 = 0, b2 = 0, n2 = 0;
+          for (let y = 0; y < 16; y++) {
+            for (let x = 0; x < 16; x++) {
+              const i = (y * 16 + x) * 4;
+              if (x + y < 16) {
+                r1 += d[i]; g1 += d[i + 1]; b1 += d[i + 2]; n1++;
+              } else {
+                r2 += d[i]; g2 += d[i + 1]; b2 += d[i + 2]; n2++;
+              }
+            }
+          }
+          const clampDark = (v) => Math.round(Math.min(110, Math.max(18, v * 0.55)));
+          const c1 = `rgb(${clampDark(r1 / n1)}, ${clampDark(g1 / n1)}, ${clampDark(b1 / n1)})`;
+          const c2 = `rgb(${clampDark(r2 / n2)}, ${clampDark(g2 / n2)}, ${clampDark(b2 / n2)})`;
+          document.documentElement.style.setProperty("--grad-a", c1);
+          document.documentElement.style.setProperty("--grad-b", c2);
+        } catch {}
+      };
+      img.src = url;
+    }
+
     async function runAction(action, trackId = null) {
       if (!core) return;
       await core.invoke("tray_menu_action", { action, trackId });
-      if (action === "toggle" || action === "next" || action === "prev") {
-        setTimeout(loadMenu, 90);
+      if (["toggle", "next", "prev", "shuffle", "repeat", "play_track"].includes(action)) {
+        setTimeout(loadData, 80);
       }
     }
 
-    function render(data) {
-      const shell = document.getElementById("tray-shell");
-      if (!data) return;
+    function updateHeader() {
+      const btnMode = document.getElementById("btn-mode-switch");
+      const title = document.getElementById("header-title");
+      const btnPin = document.getElementById("btn-pin");
 
-      const accent = PALETTE_ACCENTS[data.ui_palette] || "#1ed760";
-      document.documentElement.style.setProperty("--accent", accent);
+      btnMode.innerHTML = mode === "player" ? SVG.back : SVG.back;
+      btnMode.title = mode === "player" ? "Ver accesos rápidos y últimas canciones" : "Volver al reproductor";
+      title.textContent = mode === "player" ? "Reproductor multimedia" : "Play Any · Accesos rápidos";
+      btnPin.innerHTML = pinned ? SVG.pinFilled : SVG.pin;
+      btnPin.classList.toggle("pinned", pinned);
+      btnPin.title = pinned ? "Desfijar reproductor" : "Fijar siempre encima";
+    }
 
+    function renderPlayerView(data, forceRebuild = false) {
+      const root = document.getElementById("view-root");
       const cur = data.current_track;
-      const nowHtml = cur
-        ? `
-          <div class="now-strip">
-            <div class="now-cover">
-              ${cur.cover_url ? `<img src="${mediaUrl(data.media_base_url, cur.cover_url)}" alt="" />` : SVG.music}
+      const curId = cur ? `${cur.id}|${cur.cover_url || ""}` : "NONE";
+      const coverSrc = cur?.cover_url ? mediaUrl(data.media_base_url, cur.cover_url) : null;
+      updateGradientFromCover(coverSrc);
+
+      if (forceRebuild || curId !== lastRenderedTrackId || !root.querySelector("#fly-play")) {
+        lastRenderedTrackId = curId;
+        lastPlayState = null;
+        lastRepeatState = null;
+
+        root.className = "player-view";
+        root.innerHTML = `
+          <div class="hero-stage">
+            <div class="hero-cover" id="fly-open-main" title="Abrir Play Any">
+              ${coverSrc ? `<img src="${coverSrc}" alt="" />` : SVG.music}
             </div>
-            <div class="now-meta">
-              <div class="now-title">${esc(cur.title)}</div>
-              <div class="now-artist">${esc(cur.artist)}</div>
-            </div>
-            <div class="now-ctrls">
-              <button class="mini-btn" data-act="prev" title="Anterior">${SVG.prev}</button>
-              <button class="mini-btn play" data-act="toggle" title="Reproducir / Pausar">${data.is_playing ? SVG.pause : SVG.play}</button>
-              <button class="mini-btn" data-act="next" title="Siguiente">${SVG.next}</button>
+            <div class="hero-meta">
+              <div class="hero-title" id="fly-title" title="Abrir Play Any">${esc(cur ? cur.title : "Sin reproducción")}</div>
+              <div class="hero-artist">${esc(cur ? cur.artist : "Elegí una canción")}</div>
+              <div class="hero-album">${esc(cur ? cur.album : "Play Any · Opus & FLAC")}</div>
+              ${cur ? `<span class="hero-badge">${esc(cur.codec)}</span>` : ""}
             </div>
           </div>
-        `
-        : "";
+
+          <div class="controls-deck">
+            <div class="seek-row">
+              <span class="time-txt" id="fly-cur">0:00</span>
+              <input id="fly-seek" class="seek-slider" type="range" min="0" max="1000" value="0" />
+              <span class="time-txt right" id="fly-rem">-0:00</span>
+            </div>
+            <div class="transport-row">
+              <button class="t-btn" id="fly-shuffle" title="Aleatorio">${SVG.shuffle}</button>
+              <button class="t-btn main-ctrl" id="fly-prev" title="Anterior">${SVG.prev}</button>
+              <button class="t-btn play-main" id="fly-play" title="Reproducir / Pausar">${data.is_playing ? SVG.pause : SVG.play}</button>
+              <button class="t-btn main-ctrl" id="fly-next" title="Siguiente">${SVG.next}</button>
+              <button class="t-btn" id="fly-repeat" title="Repetir">${SVG.repeat}</button>
+            </div>
+          </div>
+        `;
+
+        root.querySelector("#fly-open-main")?.addEventListener("click", () => runAction("nav_home"));
+        root.querySelector("#fly-title")?.addEventListener("click", () => runAction("nav_home"));
+        root.querySelector("#fly-play")?.addEventListener("click", () => runAction("toggle"));
+        root.querySelector("#fly-prev")?.addEventListener("click", () => runAction("prev"));
+        root.querySelector("#fly-next")?.addEventListener("click", () => runAction("next"));
+        root.querySelector("#fly-shuffle")?.addEventListener("click", () => runAction("shuffle"));
+        root.querySelector("#fly-repeat")?.addEventListener("click", () => runAction("repeat"));
+
+        const seekEl = root.querySelector("#fly-seek");
+        seekEl?.addEventListener("pointerdown", () => { isSeeking = true; });
+        seekEl?.addEventListener("input", () => {
+          isSeeking = true;
+          const dur = lastData?.duration_secs || 0;
+          const ratio = Number(seekEl.value) / 1000;
+          const pos = ratio * dur;
+          seekEl.style.setProperty("--pct", `${(ratio * 100).toFixed(2)}%`);
+          const curLbl = root.querySelector("#fly-cur");
+          const remLbl = root.querySelector("#fly-rem");
+          if (curLbl) curLbl.textContent = fmtTime(pos);
+          if (remLbl) remLbl.textContent = `-${fmtTime(Math.max(0, dur - pos))}`;
+        });
+        seekEl?.addEventListener("change", async () => {
+          const dur = lastData?.duration_secs || 0;
+          const target = (Number(seekEl.value) / 1000) * dur;
+          isSeeking = false;
+          if (core) await core.invoke("seek_to", { positionSecs: target });
+        });
+      }
+
+      updateDynamicPlayerControls(data);
+    }
+
+    function updateDynamicPlayerControls(data) {
+      const root = document.getElementById("view-root");
+      const playBtn = root.querySelector("#fly-play");
+      if (playBtn && lastPlayState !== data.is_playing) {
+        lastPlayState = data.is_playing;
+        playBtn.innerHTML = data.is_playing ? SVG.pause : SVG.play;
+      }
+
+      root.querySelector("#fly-shuffle")?.classList.toggle("active", Boolean(data.shuffle));
+
+      const repBtn = root.querySelector("#fly-repeat");
+      if (repBtn && lastRepeatState !== data.repeat_mode) {
+        lastRepeatState = data.repeat_mode;
+        repBtn.innerHTML = data.repeat_mode === "one" ? SVG.repeatOne : SVG.repeat;
+        repBtn.classList.toggle("active", data.repeat_mode && data.repeat_mode !== "off");
+      }
+
+      if (!isSeeking) {
+        const dur = data.duration_secs || 0;
+        const pos = data.position_secs || 0;
+        const ratio = dur > 0 ? Math.min(1, Math.max(0, pos / dur)) : 0;
+        const seekEl = root.querySelector("#fly-seek");
+        if (seekEl) {
+          seekEl.value = String(Math.round(ratio * 1000));
+          seekEl.style.setProperty("--pct", `${(ratio * 100).toFixed(2)}%`);
+        }
+        const curLbl = root.querySelector("#fly-cur");
+        const remLbl = root.querySelector("#fly-rem");
+        if (curLbl) curLbl.textContent = fmtTime(pos);
+        if (remLbl) remLbl.textContent = `-${fmtTime(Math.max(0, dur - pos))}`;
+      }
+    }
+
+    function renderMenuView(data) {
+      const root = document.getElementById("view-root");
+      const cur = data.current_track;
+      root.className = "menu-view";
 
       const tracksHtml = (data.recent_tracks || [])
         .map((t) => {
@@ -291,7 +663,7 @@
             ? `<img src="${mediaUrl(data.media_base_url, t.cover_url)}" alt="" />`
             : SVG.music;
           return `
-            <button class="menu-item track-item ${isCur ? "playing" : ""}" data-play-track="${esc(t.id)}" title="${esc(t.title)} — ${esc(t.artist)}">
+            <button class="menu-item ${isCur ? "playing" : ""}" data-play-track="${esc(t.id)}" title="${esc(t.title)} — ${esc(t.artist)}">
               <span class="track-thumb">${img}</span>
               <span class="track-label">${esc(t.title)}</span>
               <span class="menu-badge">${esc(t.codec)}</span>
@@ -300,8 +672,7 @@
         })
         .join("");
 
-      shell.innerHTML = `
-        ${nowHtml}
+      root.innerHTML = `
         ${tracksHtml}
         ${tracksHtml ? `<div class="menu-sep"></div>` : ""}
         <button class="menu-item" data-act="nav_home">Inicio</button>
@@ -316,31 +687,81 @@
         <button class="menu-item" data-act="quit">Salir de Play Any</button>
       `;
 
-      shell.querySelectorAll("[data-act]").forEach((btn) => {
+      root.querySelectorAll("[data-act]").forEach((btn) => {
         btn.addEventListener("click", () => runAction(btn.dataset.act));
       });
-      shell.querySelectorAll("[data-play-track]").forEach((btn) => {
-        btn.addEventListener("click", () => runAction("play_track", btn.dataset.playTrack));
+      root.querySelectorAll("[data-play-track]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          runAction("play_track", btn.dataset.playTrack);
+          mode = "player";
+          updateHeader();
+        });
       });
     }
 
-    async function loadMenu() {
+    function render(data, forceRebuild = false) {
+      if (!data) return;
+      lastData = data;
+      pinned = Boolean(data.pinned);
+      const accent = PALETTE_ACCENTS[data.ui_palette] || "#1ed760";
+      document.documentElement.style.setProperty("--accent", accent);
+      updateHeader();
+
+      if (mode === "player") {
+        renderPlayerView(data, forceRebuild);
+      } else {
+        renderMenuView(data);
+      }
+    }
+
+    async function loadData(forceRebuild = false) {
       if (!core) return;
       try {
         const data = await core.invoke("get_tray_menu_data");
-        render(data);
+        render(data, forceRebuild);
       } catch {}
     }
 
+    document.getElementById("btn-mode-switch").addEventListener("click", () => {
+      mode = mode === "player" ? "menu" : "player";
+      updateHeader();
+      if (lastData) render(lastData, true);
+    });
+
+    document.getElementById("btn-pin").addEventListener("click", async () => {
+      pinned = !pinned;
+      updateHeader();
+      if (core) await core.invoke("set_tray_pinned", { pinned });
+    });
+
     window.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") runAction("hide");
+      if (e.key === "Escape") {
+        pinned = false;
+        runAction("hide");
+      }
     });
 
     if (events) {
-      events.listen("tray-menu-refresh", () => loadMenu());
+      events.listen("tray-menu-refresh", () => loadData(false));
+      events.listen("playback-tick", (ev) => {
+        if (!lastData || mode !== "player") return;
+        const p = ev.payload;
+        if (!p) return;
+        const trackChanged = (lastData.current_track?.id || null) !== (p.track_id || null);
+        if (trackChanged) {
+          loadData(true);
+          return;
+        }
+        lastData.is_playing = Boolean(p.is_playing);
+        lastData.position_secs = p.position_secs || 0;
+        lastData.duration_secs = p.duration_secs || lastData.duration_secs || 0;
+        lastData.shuffle = Boolean(p.shuffle);
+        lastData.repeat_mode = p.repeat_mode || "off";
+        updateDynamicPlayerControls(lastData);
+      });
     }
 
-    loadMenu();
+    loadData(true);
   </script>
 </body>
 </html>

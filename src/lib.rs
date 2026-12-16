@@ -7,6 +7,7 @@ pub mod jump_list;
 pub mod library;
 pub mod media_keys;
 pub mod models;
+pub mod taskbar_thumb;
 pub mod updater;
 
 use crate::audio::engine::EngineInitOptions;
@@ -21,6 +22,7 @@ use crate::downloader::run_quick_download;
 use crate::library::metadata::find_cached_cover;
 use crate::library::{FolderWatcher, LibraryStore};
 use crate::media_keys::OsMediaControls;
+use crate::taskbar_thumb::{TaskbarThumbToolbar, ThumbAction};
 use crate::models::{
     CanvasTrimRequest, LibrarySnapshot, PlaybackStatus, Playlist, QuickDownloadRequest, RepeatMode,
     Track, UpdateCheckResult, VideoProbeInfo,
@@ -58,11 +60,13 @@ pub struct AppState {
     queue: Mutex<QueueState>,
     watcher: Mutex<Option<FolderWatcher>>,
     media_controls: Mutex<Option<OsMediaControls>>,
+    taskbar_thumb: Mutex<Option<TaskbarThumbToolbar>>,
     discord_rpc: DiscordRpc,
     app_handle: Mutex<Option<AppHandle>>,
     playback_seq: AtomicU64,
     saved_window_size: Mutex<Option<(f64, f64)>>,
     is_mini_player: AtomicBool,
+    tray_pinned: AtomicBool,
     quitting: AtomicBool,
 }
 
@@ -85,11 +89,13 @@ impl AppState {
             queue: Mutex::new(queue),
             watcher: Mutex::new(None),
             media_controls: Mutex::new(None),
+            taskbar_thumb: Mutex::new(None),
             discord_rpc: DiscordRpc::start(discord_enabled),
             app_handle: Mutex::new(None),
             playback_seq: AtomicU64::new(1),
             saved_window_size: Mutex::new(None),
             is_mini_player: AtomicBool::new(false),
+            tray_pinned: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
         }
     }
@@ -184,6 +190,9 @@ impl AppState {
 
     fn emit_playback(&self) -> PlaybackStatus {
         let status = self.playback_status();
+        if let Some(ref tb) = *self.taskbar_thumb.lock() {
+            tb.update_playing(status.is_playing);
+        }
         if let Some(ref handle) = *self.app_handle.lock() {
             let _ = handle.emit("playback-tick", &status);
         }
@@ -1567,6 +1576,7 @@ struct TrayMenuTrackItem {
     id: String,
     title: String,
     artist: String,
+    album: String,
     codec: String,
     cover_url: Option<String>,
 }
@@ -1575,6 +1585,11 @@ struct TrayMenuTrackItem {
 struct TrayMenuPayload {
     current_track: Option<TrayMenuTrackItem>,
     is_playing: bool,
+    position_secs: f64,
+    duration_secs: f64,
+    shuffle: bool,
+    repeat_mode: RepeatMode,
+    pinned: bool,
     recent_tracks: Vec<TrayMenuTrackItem>,
     ui_palette: String,
     media_base_url: String,
@@ -1585,6 +1600,7 @@ fn track_to_tray_item(t: &Track) -> TrayMenuTrackItem {
         id: t.id.clone(),
         title: t.title.clone(),
         artist: t.artist.clone(),
+        album: t.album.clone(),
         codec: t.codec.clone(),
         cover_url: t.cover_url.clone(),
     }
@@ -1592,33 +1608,51 @@ fn track_to_tray_item(t: &Track) -> TrayMenuTrackItem {
 
 #[tauri::command]
 fn get_tray_menu_data(state: State<'_, Arc<AppState>>) -> TrayMenuPayload {
-    let is_playing = state
+    let (is_playing, position_secs, duration_secs) = state
         .engine
         .lock()
         .as_ref()
-        .is_some_and(|e| e.is_playing_fast());
-    let cur_id = {
+        .map(|e| {
+            let s = e.snapshot();
+            (s.is_playing, s.position_secs, s.duration_secs)
+        })
+        .unwrap_or((false, 0.0, 0.0));
+    let (cur_id, shuffle, repeat_mode) = {
         let q = state.queue.lock();
-        q.current_index.and_then(|i| q.track_ids.get(i)).cloned()
+        (
+            q.current_index.and_then(|i| q.track_ids.get(i)).cloned(),
+            q.shuffle,
+            q.repeat_mode,
+        )
     };
     let ui_palette = state.config.lock().ui_palette.clone();
+    let pinned = state.tray_pinned.load(Ordering::Acquire);
 
-    let (current_track, recent) = {
+    let (current_track, fallback_dur, recent) = {
         let lib = state.library.lock();
-        let cur = cur_id
-            .as_deref()
-            .and_then(|cid| lib.get_track(cid))
-            .map(track_to_tray_item);
-        (cur, lib.recent_tracks(5))
+        let cur_t = cur_id.as_deref().and_then(|cid| lib.get_track(cid));
+        let dur = cur_t.map(|t| t.duration_secs).unwrap_or(0.0);
+        (cur_t.map(track_to_tray_item), dur, lib.recent_tracks(5))
     };
 
     TrayMenuPayload {
         current_track,
         is_playing,
+        position_secs,
+        duration_secs: if duration_secs > 0.0 { duration_secs } else { fallback_dur },
+        shuffle,
+        repeat_mode,
+        pinned,
         recent_tracks: recent.iter().map(track_to_tray_item).collect(),
         ui_palette,
         media_base_url: AppState::media_base_url().to_string(),
     }
+}
+
+#[tauri::command]
+fn set_tray_pinned(state: State<'_, Arc<AppState>>, pinned: bool) -> bool {
+    state.tray_pinned.store(pinned, Ordering::Release);
+    pinned
 }
 
 #[tauri::command]
@@ -1628,10 +1662,17 @@ fn tray_menu_action(
     action: String,
     track_id: Option<String>,
 ) {
-    let keep_open = matches!(action.as_str(), "toggle" | "next" | "prev");
+    let keep_open = matches!(
+        action.as_str(),
+        "toggle" | "next" | "prev" | "shuffle" | "repeat" | "play_track"
+    );
     if !keep_open
+        && (!state.tray_pinned.load(Ordering::Acquire) || action == "hide" || action == "quit")
         && let Some(menu_win) = app.get_webview_window("tray-menu")
     {
+        if action == "hide" {
+            state.tray_pinned.store(false, Ordering::Release);
+        }
         let _ = menu_win.hide();
     }
 
@@ -1655,6 +1696,38 @@ fn tray_menu_action(
             state.previous_track();
             let _ = app.emit("tray-menu-refresh", ());
         }
+        "shuffle" => {
+            let next_val = {
+                let mut q = state.queue.lock();
+                q.shuffle = !q.shuffle;
+                q.shuffle
+            };
+            {
+                let mut cfg = state.config.lock();
+                cfg.shuffle = next_val;
+                cfg.save();
+            }
+            state.emit_playback();
+            let _ = app.emit("tray-menu-refresh", ());
+        }
+        "repeat" => {
+            let next_mode = {
+                let mut q = state.queue.lock();
+                q.repeat_mode = match q.repeat_mode {
+                    RepeatMode::Off => RepeatMode::All,
+                    RepeatMode::All => RepeatMode::One,
+                    RepeatMode::One => RepeatMode::Off,
+                };
+                q.repeat_mode
+            };
+            {
+                let mut cfg = state.config.lock();
+                cfg.repeat_mode = next_mode;
+                cfg.save();
+            }
+            state.emit_playback();
+            let _ = app.emit("tray-menu-refresh", ());
+        }
         "nav_home" => state.handle_external_command(&app, "action:home"),
         "nav_songs" => state.handle_external_command(&app, "action:songs"),
         "nav_liked" => state.handle_external_command(&app, "action:liked"),
@@ -1671,22 +1744,8 @@ fn tray_menu_action(
     }
 }
 
-fn compute_tray_menu_height(has_current: bool, recent_count: usize) -> f64 {
-    let mut h = 14.0; // shell vertical padding + border
-    if has_current {
-        h += 52.0; // compact now playing transport strip
-    }
-    if recent_count > 0 {
-        h += (recent_count as f64) * 34.0 + 11.0; // recent tracks + divider
-    }
-    h += 128.0 + 11.0; // 4 nav items + divider
-    h += 96.0 + 11.0; // 3 mode/settings items + divider
-    h += 32.0 + 4.0; // Quit + subtle buffer
-    h
-}
-
 fn toggle_custom_tray_menu(app: &AppHandle, state: &Arc<AppState>, cursor: PhysicalPosition<f64>) {
-    // Lazily create the tray-menu WebView2 window on first right-click to save ~5-10 MB RAM at startup!
+    // Lazily create the Media Flyout / Steam menu WebView2 window on first right-click!
     let menu_win = match app.get_webview_window("tray-menu") {
         Some(win) => win,
         None => {
@@ -1695,8 +1754,8 @@ fn toggle_custom_tray_menu(app: &AppHandle, state: &Arc<AppState>, cursor: Physi
                 "tray-menu",
                 WebviewUrl::App("tray-menu.html".into()),
             )
-            .title("Play Any Menu")
-            .inner_size(288.0, 440.0)
+            .title("Play Any · Reproductor multimedia")
+            .inner_size(364.0, 382.0)
             .decorations(false)
             .resizable(false)
             .skip_taskbar(true)
@@ -1711,15 +1770,13 @@ fn toggle_custom_tray_menu(app: &AppHandle, state: &Arc<AppState>, cursor: Physi
         }
     };
 
-    if menu_win.is_visible().unwrap_or(false) {
+    if menu_win.is_visible().unwrap_or(false) && !state.tray_pinned.load(Ordering::Acquire) {
         let _ = menu_win.hide();
         return;
     }
 
-    let has_current = state.queue.lock().current_index.is_some();
-    let recent_count = state.library.lock().tracks.len().min(5);
-    let logical_w = 288.0;
-    let logical_h = compute_tray_menu_height(has_current, recent_count);
+    let logical_w = 364.0;
+    let logical_h = 382.0;
 
     let monitor = app
         .monitor_from_point(cursor.x, cursor.y)
@@ -1827,10 +1884,13 @@ pub fn run() {
             if window.label() == "tray-menu" {
                 match event {
                     WindowEvent::Focused(false) => {
-                        let _ = window.hide();
+                        if !win_event_state.tray_pinned.load(Ordering::Acquire) {
+                            let _ = window.hide();
+                        }
                     }
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
+                        win_event_state.tray_pinned.store(false, Ordering::Release);
                         let _ = window.hide();
                     }
                     _ => {}
@@ -1912,6 +1972,25 @@ pub fn run() {
                 .map(|h| h.0);
             #[cfg(not(windows))]
             let hwnd = None;
+
+            let tb_state = Arc::downgrade(&setup_state);
+            let tb = TaskbarThumbToolbar::init(hwnd, move |action| {
+                let Some(st) = tb_state.upgrade() else {
+                    return;
+                };
+                match action {
+                    ThumbAction::Previous => {
+                        st.previous_track();
+                    }
+                    ThumbAction::TogglePlayPause => {
+                        st.toggle_play_pause_inner();
+                    }
+                    ThumbAction::Next => {
+                        st.advance_track(false);
+                    }
+                }
+            });
+            *setup_state.taskbar_thumb.lock() = tb;
 
             let mc_state = Arc::downgrade(&setup_state);
             let controls = OsMediaControls::init(hwnd, move |event| {
@@ -2070,6 +2149,7 @@ pub fn run() {
             check_for_updates,
             install_update,
             get_tray_menu_data,
+            set_tray_pinned,
             tray_menu_action,
             open_in_explorer,
             open_external_url,

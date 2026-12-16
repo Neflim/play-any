@@ -1,7 +1,11 @@
 package com.neflim.playany.ui.screens
 
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
+import com.neflim.playany.widget.PlayAnyWidgetProvider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -1404,15 +1408,37 @@ fun SettingsScreen(
             }
         }
 
-        // 4. Widget Info
+        // 4. Widget 4x2 Info + 1-Tap Pin Button
         item {
-            SettingsCard(title = "Widget de pantalla de inicio", icon = Icons.Rounded.Widgets) {
+            SettingsCard(title = "Widget 4×2 de pantalla de inicio", icon = Icons.Rounded.Widgets) {
                 Text(
-                    "Mantené presionada la pantalla de inicio de tu Android → Widgets → \"Play Any · Reproductor\" para controlar tu música sin abrir la app.",
+                    "Widget 4×2 redimensionable con portada, barra de progreso, botón Me Gusta y controles de reproducción.",
                     color = colors.textSecondary,
                     fontSize = 12.5.sp,
                     lineHeight = 18.sp,
                 )
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = {
+                        val awm = AppWidgetManager.getInstance(context)
+                        val provider = ComponentName(context, PlayAnyWidgetProvider::class.java)
+                        if (awm.isRequestPinAppWidgetSupported) {
+                            awm.requestPinAppWidget(provider, null, null)
+                        } else {
+                            Toast.makeText(
+                                context,
+                                "Mantené presionada la pantalla de inicio → Widgets → Play Any",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                    shape = CircleShape,
+                ) {
+                    Icon(Icons.Rounded.Widgets, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Agregar widget a mi pantalla", fontWeight = FontWeight.Bold)
+                }
             }
         }
 

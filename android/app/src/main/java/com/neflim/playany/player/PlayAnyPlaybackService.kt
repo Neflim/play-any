@@ -4,6 +4,8 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.media.audiofx.Equalizer
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -15,6 +17,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.neflim.playany.MainActivity
+import com.neflim.playany.data.UserStateStore
 import com.neflim.playany.model.EqPreset
 import com.neflim.playany.widget.PlayAnyWidgetProvider
 import com.neflim.playany.widget.WidgetTrackSnapshot
@@ -75,11 +78,24 @@ object AudioEffectBridge {
 class PlayAnyPlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var player: ExoPlayer? = null
+    private lateinit var store: UserStateStore
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val widgetProgressTicker = object : Runnable {
+        override fun run() {
+            val exo = player ?: return
+            if (exo.isPlaying && PlayAnyWidgetProvider.hasActiveWidgets(applicationContext)) {
+                pushWidgetUpdate(exo)
+                mainHandler.postDelayed(this, 4000L)
+            }
+        }
+    }
 
     companion object {
         const val ACTION_TOGGLE_PLAY_PAUSE = "com.neflim.playany.SERVICE_PLAY_PAUSE"
         const val ACTION_NEXT = "com.neflim.playany.SERVICE_NEXT"
         const val ACTION_PREV = "com.neflim.playany.SERVICE_PREV"
+        const val ACTION_TOGGLE_LIKE = "com.neflim.playany.SERVICE_TOGGLE_LIKE"
         const val EXTRA_CODEC = "codec"
         const val EXTRA_COVER_URI = "cover_uri"
     }
@@ -87,6 +103,8 @@ class PlayAnyPlaybackService : MediaSessionService() {
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
+        store = UserStateStore(applicationContext)
+
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -104,6 +122,10 @@ class PlayAnyPlaybackService : MediaSessionService() {
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 pushWidgetUpdate(exoPlayer)
+                mainHandler.removeCallbacks(widgetProgressTicker)
+                if (isPlaying) {
+                    mainHandler.postDelayed(widgetProgressTicker, 4000L)
+                }
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -111,6 +133,14 @@ class PlayAnyPlaybackService : MediaSessionService() {
             }
 
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+                pushWidgetUpdate(exoPlayer)
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
                 pushWidgetUpdate(exoPlayer)
             }
         })
@@ -161,6 +191,16 @@ class PlayAnyPlaybackService : MediaSessionService() {
                     pushWidgetUpdate(exo)
                 }
             }
+            ACTION_TOGGLE_LIKE -> {
+                val tid = exo?.currentMediaItem?.mediaId?.toLongOrNull()
+                if (exo != null && tid != null) {
+                    val current = store.load()
+                    val nextLiked = current.likedTrackIds.toMutableSet()
+                    if (!nextLiked.add(tid)) nextLiked.remove(tid)
+                    store.save(current.copy(likedTrackIds = nextLiked))
+                    pushWidgetUpdate(exo)
+                }
+            }
         }
         return super.onStartCommand(intent, flags, startId)
     }
@@ -176,6 +216,7 @@ class PlayAnyPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(widgetProgressTicker)
         AudioEffectBridge.release()
         mediaSession?.run {
             player.release()
@@ -190,13 +231,19 @@ class PlayAnyPlaybackService : MediaSessionService() {
         val item = exo.currentMediaItem
         val meta = item?.mediaMetadata
         val extras: Bundle? = meta?.extras
+        val tid = item?.mediaId?.toLongOrNull()
+        val isLiked = tid != null && tid in store.load().likedTrackIds
         val snap = WidgetTrackSnapshot(
+            trackId = tid,
             title = meta?.title?.toString()?.ifBlank { "Play Any" } ?: "Sin reproducción",
             artist = meta?.artist?.toString()?.ifBlank { "Tocá para elegir una canción" }
                 ?: "Tocá para elegir una canción",
             codec = extras?.getString(EXTRA_CODEC) ?: "OPUS · FLAC",
             coverUri = extras?.getString(EXTRA_COVER_URI) ?: meta?.artworkUri?.toString(),
             isPlaying = exo.isPlaying,
+            liked = isLiked,
+            positionMs = exo.currentPosition.coerceAtLeast(0L),
+            durationMs = exo.duration.coerceAtLeast(0L),
             hasTrack = item != null,
         )
         PlayAnyWidgetProvider.updateAllWidgets(applicationContext, snap)
