@@ -15,7 +15,7 @@ export const state = {
     ffmpeg_path: null,
     ytdlp_available: false,
     media_base_url: "http://media.localhost",
-    app_version: "0.3.0",
+    app_version: "0.4.0",
   },
   config: {
     folders: [],
@@ -67,6 +67,7 @@ export const state = {
   formatFilter: "ALL", // ALL | OPUS | FLAC | CANVAS
   rightDrawerMode: "canvas", // canvas | queue | hidden
   fullscreenCanvas: false,
+  vinylMode: false,
   miniPlayer: false,
   accentRgb: [30, 215, 96],
   isSeeking: false,

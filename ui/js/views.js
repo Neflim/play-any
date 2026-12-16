@@ -793,6 +793,14 @@ const UI_THEMES = [
     accent: "#1ed760",
     bar: "#1e2724",
   },
+  {
+    id: "vinyl-retro",
+    name: "Vinilo Retro",
+    desc: "Estética cálida analógica · al elegir tema abre el disco giratorio",
+    bg: "linear-gradient(135deg,#1b1510,#0d0a08)",
+    accent: "#f59e0b",
+    bar: "#2c2218",
+  },
 ];
 
 function renderSettingsView() {
@@ -1205,6 +1213,11 @@ function bindMainViewEvents(container, callbacks) {
       }
 
       if (trackId === state.playback.track_id) {
+        if (state.config.ui_theme === "vinyl-retro" && !state.vinylMode) {
+          if (!state.playback.is_playing) callbacks.togglePlayPause();
+          callbacks.toggleVinylMode(true);
+          return;
+        }
         callbacks.togglePlayPause();
         return;
       }

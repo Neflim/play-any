@@ -2,8 +2,13 @@
 
 Reproductor de música de escritorio en **Rust** + **Tauri v2**, diseñado para aprovechar al máximo **Opus** y **FLAC** e integrarse con [Download Any](https://github.com/Leaandroo/download-any) y controles multimedia de Windows (SMTC / Mezcladora).
 
-## Características principales (v0.3.0)
+## Características principales (v0.4.0)
 
+- **Modo Vinilo Retro (nuevo en v0.4.0)**:
+  - Elegí **Vinilo Retro** en *Configuración → Estilo de interfaz* (o presioná el botón de vinilo / tecla `V` desde cualquier estilo): al seleccionar una canción se abre la pantalla completa de tocadiscos con todos los controles de reproducción.
+  - **Disco vinilo giratorio con portada circular** a 33⅓ RPM con inercia realista al pausar/reanudar, surcos, brillo y brazo animado.
+  - **Barra de progreso circular de punta a punta (270°)** con tiempo transcurrido y restante en los extremos.
+  - **Scrubbing táctil dual**: arrastrá sobre el **anillo circular** o **girá directamente el vinilo / portada** para adelantar o retroceder la canción (y tocá el disco para Play/Pausa rápido).
 - **Motor de audio nativo en Rust puro** (`symphonia 0.6` + `symphonia-opus` + `cpal`):
   - **Opus** (48 kHz sin remuestreo cuando coincide con la salida de Windows) y **FLAC** (16/24-bit Hi-Res), además de M4A, MP3, WAV y OGG.
   - **Ecualizador gráfico de 10 bandas** en tiempo real con 6 presets (*Plano, Bass Boost, Vocal, Electrónica, Rock, Noche suave*) + limitador suave anti-distorsión.
@@ -28,6 +33,7 @@ Reproductor de música de escritorio en **Rust** + **Tauri v2**, diseñado para 
 | `←` / `→` | Retroceder / Adelantar 5 s |
 | `Ctrl + ←` / `Ctrl + →` | Canción anterior / siguiente |
 | `Ctrl + M` | Mini-reproductor flotante (*Always on Top*) |
+| `V` | Modo Vinilo Retro (pantalla completa giratoria) |
 | `F` | Modo Cine (Canvas pantalla completa) |
 | `L` | Me gusta |
 | `M` | Silenciar |

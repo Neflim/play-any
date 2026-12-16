@@ -159,7 +159,7 @@ impl AppConfig {
 
         if !matches!(
             cfg.ui_theme.as_str(),
-            "spotify" | "apple-glass" | "tidal-hifi" | "canvas-focus"
+            "spotify" | "apple-glass" | "tidal-hifi" | "canvas-focus" | "vinyl-retro"
         ) {
             cfg.ui_theme = "spotify".to_string();
         }

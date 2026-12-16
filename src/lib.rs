@@ -1156,7 +1156,7 @@ fn update_preferences(
         if let Some(theme) = ui_theme
             && matches!(
                 theme.as_str(),
-                "spotify" | "apple-glass" | "tidal-hifi" | "canvas-focus"
+                "spotify" | "apple-glass" | "tidal-hifi" | "canvas-focus" | "vinyl-retro"
             )
         {
             cfg.ui_theme = theme;

@@ -84,6 +84,9 @@ export function syncCanvasVideoPlayback() {
       if (!vid.paused) vid.pause();
     }
   });
+  document.querySelectorAll(".mini-vinyl-disc").forEach((el) => {
+    el.classList.toggle("spinning", Boolean(playing));
+  });
 }
 
 // Renders the right-side "Ahora suena" panel (Spotify Canvas + Audio Specs + Up Next)
@@ -95,7 +98,7 @@ export function renderNowPlayingCanvas(container, callbacks, force = false) {
     state.playback.queue[nextIdx] ? getTrack(state.playback.queue[nextIdx]) : null;
 
   const renderKey = track
-    ? `${track.id}|${track.canvas_url || ""}|${track.liked}|${track.title}|${track.artist}|${nextTrack?.id || ""}`
+    ? `${track.id}|${track.canvas_url || ""}|${track.liked}|${track.title}|${track.artist}|${nextTrack?.id || ""}|${state.config.ui_theme}`
     : "EMPTY";
 
   if (!force && renderKey === lastRenderedCanvasKey) {
@@ -121,9 +124,23 @@ export function renderNowPlayingCanvas(container, callbacks, force = false) {
   const canvasSrc = mediaUrl(track.canvas_url);
   const hasCanvas = Boolean(canvasSrc);
   const canvasIsGif = hasCanvas && isGifUrl(track.canvas_path || track.canvas_url);
+  const isVinylTheme = state.config.ui_theme === "vinyl-retro";
 
   let mediaLayer = "";
-  if (hasCanvas) {
+  if (isVinylTheme && !hasCanvas) {
+    mediaLayer = `
+      ${coverSrc ? `<div class="canvas-ambient-bg" style="background-image:url('${coverSrc}')"></div>` : ""}
+      <div class="mini-vinyl-stage" id="side-vinyl-open" title="Abrir reproductor Vinilo grande (V)">
+        <div class="mini-vinyl-disc ${state.playback.is_playing ? "spinning" : ""}">
+          <div class="vinyl-grooves"></div>
+          <div class="mini-vinyl-label">
+            ${coverSrc ? `<img src="${coverSrc}" alt="${escapeHtml(track.title)}" />` : `<div class="art-placeholder">${Icons.music}</div>`}
+          </div>
+          <div class="vinyl-spindle" style="width:12px;height:12px;"></div>
+        </div>
+      </div>
+    `;
+  } else if (hasCanvas) {
     if (canvasIsGif) {
       mediaLayer = `<img class="canvas-img-el" src="${canvasSrc}" alt="Canvas" />`;
     } else {
@@ -138,11 +155,13 @@ export function renderNowPlayingCanvas(container, callbacks, force = false) {
     `;
   }
 
-  const canvasBadgeText = hasCanvas
-    ? track.canvas_is_auto
-      ? "Canvas · Auto (Download Any)"
-      : "Canvas · Loop"
-    : "Modo Ambiente";
+  const canvasBadgeText = isVinylTheme && !hasCanvas
+    ? "Vinilo · 33⅓ RPM"
+    : hasCanvas
+      ? track.canvas_is_auto
+        ? "Canvas · Auto (Download Any)"
+        : "Canvas · Loop"
+      : "Modo Ambiente";
 
   const srText = track.sample_rate
     ? `${(track.sample_rate / 1000).toFixed(track.sample_rate % 1000 === 0 ? 0 : 1)} kHz`
@@ -254,6 +273,7 @@ export function renderNowPlayingCanvas(container, callbacks, force = false) {
     }
   `;
 
+  container.querySelector("#side-vinyl-open")?.addEventListener("click", () => callbacks.toggleVinylMode(true));
   container.querySelector("#canvas-edit-btn")?.addEventListener("click", () => callbacks.openCanvasStudio(track.id));
   container.querySelector("#canvas-cta-btn")?.addEventListener("click", () => callbacks.openCanvasStudio(track.id));
   container.querySelector("#canvas-add-pl-btn")?.addEventListener("click", (e) => {

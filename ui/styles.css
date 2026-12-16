@@ -156,6 +156,30 @@ svg {
   max-height: 560px;
 }
 
+:root[data-theme="vinyl-retro"] {
+  --bg-root: #0a0806;
+  --bg-panel: #14100c;
+  --bg-elevated: #1c1610;
+  --bg-hover: #282017;
+  --bg-active: #34291d;
+  --border-subtle: rgba(245, 190, 90, 0.11);
+  --border-strong: rgba(245, 158, 11, 0.28);
+  --accent: #f59e0b;
+  --accent-hover: #fbbf24;
+  --accent-dim: rgba(245, 158, 11, 0.16);
+}
+:root[data-theme="vinyl-retro"] .brand-icon {
+  background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+  color: #160e04;
+  box-shadow: 0 4px 18px rgba(245, 158, 11, 0.34);
+}
+:root[data-theme="vinyl-retro"] .btn-primary,
+:root[data-theme="vinyl-retro"] .big-play-btn,
+:root[data-theme="vinyl-retro"] .card-play-fab,
+:root[data-theme="vinyl-retro"] .quick-card-play {
+  color: #1a1104;
+}
+
 .update-dot {
   width: 8px;
   height: 8px;
@@ -1839,7 +1863,7 @@ button svg,
 /* ============== Bottom Player Bar ============== */
 .player-bar {
   display: grid;
-  grid-template-columns: minmax(210px, 1fr) minmax(270px, 1.24fr) minmax(328px, 1fr);
+  grid-template-columns: minmax(210px, 1fr) minmax(260px, 1.18fr) minmax(356px, 1fr);
   align-items: center;
   gap: 14px;
   padding: 0 22px 0 16px;
@@ -2939,6 +2963,507 @@ body.is-mini-player .mini-player-shell {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* ============== v0.4.0: Fullscreen Vinyl Retro Player & Circular Scrubber ============== */
+.vinyl-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 62;
+  background: #090706;
+  display: none;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+  user-select: none;
+}
+.vinyl-overlay.open {
+  display: flex;
+  animation: fadeIn 0.24s ease;
+}
+
+.vinyl-bg-blur {
+  position: absolute;
+  inset: -24px;
+  width: calc(100% + 48px);
+  height: calc(100% + 48px);
+  object-fit: cover;
+  filter: blur(54px) saturate(1.45) brightness(0.32);
+  transform: scale(1.08);
+  pointer-events: none;
+  z-index: 0;
+}
+.vinyl-vignette {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(
+      circle at 50% 44%,
+      rgba(var(--ambient-r), var(--ambient-g), var(--ambient-b), 0.16) 0%,
+      rgba(9, 7, 6, 0.72) 56%,
+      rgba(5, 4, 3, 0.94) 100%
+    );
+  pointer-events: none;
+  z-index: 1;
+}
+
+.vinyl-topbar {
+  position: relative;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 28px 10px;
+  flex-shrink: 0;
+}
+
+.vinyl-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 700;
+  transition: background 0.15s, transform 0.12s, border-color 0.15s;
+}
+.vinyl-pill-btn:hover {
+  background: rgba(255, 255, 255, 0.2);
+  border-color: rgba(255, 255, 255, 0.28);
+  transform: translateY(-1px);
+}
+.vinyl-pill-btn svg {
+  width: 15px;
+  height: 15px;
+  pointer-events: none;
+}
+
+.vinyl-stage-center {
+  position: relative;
+  z-index: 4;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 0 24px;
+}
+
+.vinyl-turntable-wrap {
+  position: relative;
+  width: clamp(264px, min(50vh, 72vw), 416px);
+  height: clamp(264px, min(50vh, 72vw), 416px);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+/* 270° Circular Progress Ring (punta a punta) */
+.vinyl-arc-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  z-index: 4;
+  pointer-events: none;
+}
+.vinyl-arc-track {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.14);
+  stroke-width: 6;
+  stroke-linecap: round;
+}
+.vinyl-arc-fill {
+  fill: none;
+  stroke: url(#vinylArcGrad);
+  stroke-width: 6.5;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 8px rgba(245, 158, 11, 0.45));
+}
+.vinyl-arc-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 34;
+  stroke-linecap: round;
+  pointer-events: stroke;
+  cursor: grab;
+  touch-action: none;
+}
+.vinyl-arc-hit:active {
+  cursor: grabbing;
+}
+.vinyl-arc-thumb-glow {
+  fill: var(--accent);
+  opacity: 0.28;
+  pointer-events: none;
+}
+.vinyl-arc-thumb {
+  fill: #ffffff;
+  stroke: var(--accent);
+  stroke-width: 3.5;
+  pointer-events: all;
+  cursor: grab;
+  filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.65));
+  transition: r 0.12s ease;
+}
+.vinyl-arc-thumb:hover {
+  r: 10;
+}
+
+.vinyl-arc-time {
+  position: absolute;
+  bottom: 6.5%;
+  font-size: 12px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.78);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+  z-index: 5;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.8);
+}
+.vinyl-arc-time.left {
+  left: 17.5%;
+  transform: translateX(-50%);
+}
+.vinyl-arc-time.right {
+  right: 17.5%;
+  transform: translateX(50%);
+}
+
+/* Spinning Vinyl Disc & Circular Cover */
+.vinyl-disc-outer {
+  position: relative;
+  width: 78%;
+  height: 78%;
+  border-radius: 50%;
+  cursor: grab;
+  z-index: 3;
+  touch-action: none;
+  background: #0d0d0f;
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.82),
+    0 0 0 1px rgba(255, 255, 255, 0.1),
+    0 0 42px rgba(var(--ambient-r), var(--ambient-g), var(--ambient-b), 0.18);
+  transition: box-shadow 0.2s ease, transform 0.16s ease;
+}
+.vinyl-disc-outer:hover {
+  box-shadow:
+    0 28px 72px rgba(0, 0, 0, 0.86),
+    0 0 0 1.5px rgba(255, 255, 255, 0.18),
+    0 0 54px rgba(var(--ambient-r), var(--ambient-g), var(--ambient-b), 0.28);
+}
+.vinyl-disc-outer.grabbing {
+  cursor: grabbing;
+  transform: scale(0.985);
+}
+
+.vinyl-rotator {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  will-change: transform;
+  overflow: hidden;
+}
+
+.vinyl-grooves {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background:
+    repeating-radial-gradient(
+      circle at center,
+      rgba(255, 255, 255, 0.045) 0px,
+      rgba(255, 255, 255, 0.045) 1px,
+      rgba(10, 10, 12, 0.96) 2px,
+      rgba(18, 18, 22, 0.96) 4.2px
+    );
+  box-shadow: inset 0 0 28px rgba(0, 0, 0, 0.85);
+}
+
+.vinyl-label-ring {
+  position: relative;
+  z-index: 2;
+  width: 63%;
+  height: 63%;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--bg-elevated);
+  border: 3px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 0 0 5px rgba(0, 0, 0, 0.72),
+    inset 0 0 18px rgba(0, 0, 0, 0.35);
+  display: grid;
+  place-items: center;
+}
+.vinyl-cover-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.vinyl-spindle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  z-index: 4;
+  background: radial-gradient(circle at 35% 30%, #f4f4f5 0%, #9ca3af 48%, #27272a 100%);
+  box-shadow:
+    0 0 0 4px rgba(10, 10, 12, 0.88),
+    0 2px 6px rgba(0, 0, 0, 0.75);
+  pointer-events: none;
+}
+
+.vinyl-sheen {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 5;
+  background:
+    conic-gradient(
+      from 25deg,
+      rgba(255, 255, 255, 0.12) 0deg,
+      transparent 38deg,
+      transparent 165deg,
+      rgba(255, 255, 255, 0.09) 202deg,
+      transparent 240deg,
+      transparent 360deg
+    );
+}
+
+.vinyl-scrub-badge {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%) scale(0.92);
+  z-index: 6;
+  padding: 7px 14px;
+  border-radius: 99px;
+  background: rgba(12, 10, 8, 0.88);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--accent);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+.vinyl-scrub-badge.visible {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+}
+
+/* Brushed-Metal Tonearm */
+.vinyl-tonearm {
+  position: absolute;
+  top: 7%;
+  right: 1%;
+  width: 68px;
+  height: 158px;
+  transform-origin: 48px 20px;
+  transform: rotate(-16deg);
+  transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+  z-index: 6;
+  filter: drop-shadow(0 8px 14px rgba(0, 0, 0, 0.55));
+}
+.vinyl-tonearm.engaged {
+  transform: rotate(17deg);
+}
+.tonearm-base {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #e4e4e7 0%, #71717a 55%, #27272a 100%);
+  border: 2px solid rgba(255, 255, 255, 0.22);
+}
+.tonearm-rod {
+  position: absolute;
+  top: 22px;
+  right: 18px;
+  width: 4px;
+  height: 108px;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #a1a1aa, #f4f4f5, #52525b);
+  transform-origin: top center;
+  transform: rotate(9deg);
+}
+.tonearm-head {
+  position: absolute;
+  bottom: 18px;
+  left: 16px;
+  width: 14px;
+  height: 24px;
+  border-radius: 4px;
+  background: linear-gradient(135deg, #3f3f46 0%, #18181b 100%);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  transform: rotate(24deg);
+}
+
+/* Track Info below Turntable */
+.vinyl-track-info {
+  text-align: center;
+  max-width: 680px;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.vinyl-hint-chip {
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.62);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 2px 9px;
+  border-radius: 99px;
+}
+.vinyl-title {
+  font-size: clamp(22px, 3vw, 34px);
+  font-weight: 900;
+  letter-spacing: -0.03em;
+  line-height: 1.12;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 4px 20px rgba(0, 0, 0, 0.65);
+}
+.vinyl-artist-line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 14.5px;
+  color: rgba(255, 255, 255, 0.78);
+  max-width: 100%;
+  overflow: hidden;
+}
+.vinyl-artist-btn {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #ffffff;
+  transition: color 0.14s;
+}
+.vinyl-artist-btn:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+/* Bottom Controls Footer inside Fullscreen Vinyl */
+.vinyl-controls-bar {
+  position: relative;
+  z-index: 5;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 34px 24px;
+  flex-shrink: 0;
+}
+.vinyl-controls-left {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+}
+.vinyl-controls-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+.vinyl-controls-bar .play-btn {
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+}
+.vinyl-controls-bar .play-btn svg {
+  width: 22px;
+  height: 22px;
+}
+.vinyl-controls-bar .ctrl-btn svg {
+  width: 19px;
+  height: 19px;
+}
+
+/* Mini Vinyl Platter inside Right Panel ("Ahora suena") when vinyl-retro theme is active */
+.mini-vinyl-stage {
+  position: relative;
+  z-index: 2;
+  margin: auto;
+  width: 76%;
+  aspect-ratio: 1 / 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: transform 0.2s ease;
+}
+.mini-vinyl-stage:hover {
+  transform: scale(1.04);
+}
+.mini-vinyl-disc {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: #0d0d0f;
+  box-shadow:
+    0 16px 40px rgba(0, 0, 0, 0.72),
+    0 0 0 1px rgba(255, 255, 255, 0.12);
+  animation: miniVinylSpin 10s linear infinite;
+  animation-play-state: paused;
+}
+.mini-vinyl-disc.spinning {
+  animation-play-state: running;
+}
+.mini-vinyl-label {
+  position: relative;
+  z-index: 2;
+  width: 62%;
+  height: 62%;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 2px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 0 0 4px rgba(0, 0, 0, 0.65);
+  display: grid;
+  place-items: center;
+}
+.mini-vinyl-label img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+@keyframes miniVinylSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
 
 @media (max-width: 1120px) {

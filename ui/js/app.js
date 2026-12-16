@@ -35,6 +35,10 @@ import {
   renderMiniPlayer,
   invalidateMiniCache,
 } from "./modals.js";
+import {
+  renderVinylOverlay,
+  invalidateVinylCache,
+} from "./vinyl.js";
 
 const tauriCore = window.__TAURI__?.core;
 const tauriEvent = window.__TAURI__?.event;
@@ -82,6 +86,7 @@ function mountStaticIcons() {
   document.getElementById("btn-next").innerHTML = Icons.next;
   document.getElementById("btn-repeat").innerHTML = Icons.repeat;
   document.getElementById("btn-eq").innerHTML = Icons.sliders;
+  document.getElementById("btn-vinyl").innerHTML = Icons.album;
   document.getElementById("btn-toggle-canvas").innerHTML = Icons.canvas;
   document.getElementById("btn-toggle-queue").innerHTML = Icons.queue;
   document.getElementById("btn-mini-player").innerHTML = Icons.miniPlayer;
@@ -96,7 +101,7 @@ function mountStaticIcons() {
 }
 
 function applyTheme(themeName) {
-  const valid = ["spotify", "apple-glass", "tidal-hifi", "canvas-focus"].includes(themeName)
+  const valid = ["spotify", "apple-glass", "tidal-hifi", "canvas-focus", "vinyl-retro"].includes(themeName)
     ? themeName
     : "spotify";
   document.documentElement.setAttribute("data-theme", valid);
@@ -303,6 +308,7 @@ function renderAll(forceCanvas = false) {
   updatePlayerBar();
   renderRightPanel(forceCanvas);
   renderCinemaOverlay(document.getElementById("cinema-overlay"), callbacks);
+  renderVinylOverlay(document.getElementById("vinyl-overlay"), callbacks);
   if (state.miniPlayer) renderMiniPlayer(callbacks);
 }
 
@@ -605,6 +611,10 @@ const callbacks = {
         queueIds: queueIds && queueIds.length ? queueIds : null,
       });
       applyPlaybackUpdate(status);
+      // In Vinilo Retro UI mode, picking a song expands straight into the big Vinyl Player!
+      if (state.config.ui_theme === "vinyl-retro" && !state.miniPlayer && !state.vinylMode) {
+        callbacks.toggleVinylMode(true);
+      }
     } catch (e) {
       toast(`Error al reproducir: ${e}`, "err");
     }
@@ -621,6 +631,18 @@ const callbacks = {
 
   async toggleMute() {
     applyPlaybackUpdate(await invoke("toggle_mute"));
+  },
+
+  async toggleShuffle() {
+    applyPlaybackUpdate(await invoke("toggle_shuffle"));
+  },
+
+  async cycleRepeat() {
+    applyPlaybackUpdate(await invoke("cycle_repeat"));
+  },
+
+  async setVolume(volume) {
+    applyPlaybackUpdate(await invoke("set_volume", { volume }));
   },
 
   async nextTrack() {
@@ -642,6 +664,7 @@ const callbacks = {
     invalidatePlayerCache();
     invalidateCanvasCache();
     invalidateMiniCache();
+    invalidateVinylCache();
     renderAll(true);
     toast(liked ? "Agregada a Tus Me Gusta" : "Quitada de Tus Me Gusta");
   },
@@ -656,8 +679,27 @@ const callbacks = {
       toast("Reproducí una canción para abrir el Modo Cine", "err");
       return;
     }
+    if (open && state.vinylMode) {
+      state.vinylMode = false;
+      document.getElementById("btn-vinyl")?.classList.remove("active");
+      renderVinylOverlay(document.getElementById("vinyl-overlay"), callbacks);
+    }
     state.fullscreenCanvas = open;
     renderCinemaOverlay(document.getElementById("cinema-overlay"), callbacks);
+  },
+
+  toggleVinylMode(open) {
+    if (open && !getCurrentTrack()) {
+      toast("Reproducí una canción para abrir el Modo Vinilo", "err");
+      return;
+    }
+    if (open && state.fullscreenCanvas) {
+      state.fullscreenCanvas = false;
+      renderCinemaOverlay(document.getElementById("cinema-overlay"), callbacks);
+    }
+    state.vinylMode = open;
+    document.getElementById("btn-vinyl")?.classList.toggle("active", open);
+    renderVinylOverlay(document.getElementById("vinyl-overlay"), callbacks);
   },
 
   async toggleMiniPlayer(enabled) {
@@ -666,6 +708,11 @@ const callbacks = {
     document.body.classList.toggle("is-mini-player", isNowMini);
     document.getElementById("btn-mini-player")?.classList.toggle("active", isNowMini);
     if (isNowMini) {
+      if (state.vinylMode) {
+        state.vinylMode = false;
+        document.getElementById("btn-vinyl")?.classList.remove("active");
+        renderVinylOverlay(document.getElementById("vinyl-overlay"), callbacks);
+      }
       invalidateMiniCache();
       renderMiniPlayer(callbacks);
     } else {
@@ -819,6 +866,7 @@ const callbacks = {
     invalidatePlayerCache();
     invalidateCanvasCache();
     invalidateMiniCache();
+    invalidateVinylCache();
     renderAll(true);
     toast("Portada original restaurada");
   },
@@ -1056,6 +1104,9 @@ function applyPlaybackUpdate(status) {
   if (state.fullscreenCanvas) {
     renderCinemaOverlay(document.getElementById("cinema-overlay"), callbacks);
   }
+  if (state.vinylMode) {
+    renderVinylOverlay(document.getElementById("vinyl-overlay"), callbacks);
+  }
   if (state.miniPlayer) {
     renderMiniPlayer(callbacks);
   }
@@ -1130,6 +1181,7 @@ function bindShellEvents() {
     renderRightPanel();
   });
   document.getElementById("btn-eq").addEventListener("click", () => callbacks.openEqModal());
+  document.getElementById("btn-vinyl").addEventListener("click", () => callbacks.toggleVinylMode(!state.vinylMode));
   document.getElementById("btn-eq-reset").addEventListener("click", () => {
     callbacks.saveAudioDsp({
       eq_enabled: false,
@@ -1154,7 +1206,9 @@ function bindShellEvents() {
     callbacks.toggleCinema(!state.fullscreenCanvas);
   });
   document.getElementById("player-cover").addEventListener("click", () => {
-    if (getCurrentTrack()) callbacks.toggleCinema(true);
+    if (!getCurrentTrack()) return;
+    if (state.config.ui_theme === "vinyl-retro") callbacks.toggleVinylMode(true);
+    else callbacks.toggleCinema(true);
   });
   document.getElementById("player-artist").addEventListener("click", (e) => {
     const artist = e.currentTarget.dataset.artist;
@@ -1288,6 +1342,7 @@ function bindShellEvents() {
     invalidatePlayerCache();
     invalidateCanvasCache();
     invalidateMiniCache();
+    invalidateVinylCache();
     renderAll(true);
     document.getElementById("modal-track-edit").classList.remove("open");
     toast("Datos de la canción actualizados");
@@ -1303,6 +1358,8 @@ function bindShellEvents() {
       !e.target.closest("#player-more") &&
       !e.target.closest("#canvas-add-pl-btn") &&
       !e.target.closest("#canvas-more-btn") &&
+      !e.target.closest("#vinyl-add-pl-btn") &&
+      !e.target.closest("#vinyl-more-btn") &&
       !e.target.closest("#sel-add-playlist")
     ) {
       closeContextMenu();
@@ -1319,7 +1376,8 @@ function bindShellEvents() {
         m.querySelectorAll("video").forEach((v) => v.pause());
         m.classList.remove("open");
       });
-      if (state.fullscreenCanvas) callbacks.toggleCinema(false);
+      if (state.vinylMode) callbacks.toggleVinylMode(false);
+      else if (state.fullscreenCanvas) callbacks.toggleCinema(false);
       else if (state.selectedTrackIds.size > 0 || state.selectMode) clearSelection();
       return;
     }
@@ -1336,6 +1394,8 @@ function bindShellEvents() {
       searchInput.focus();
     } else if (e.key.toLowerCase() === "m") {
       callbacks.toggleMute();
+    } else if (e.key.toLowerCase() === "v") {
+      callbacks.toggleVinylMode(!state.vinylMode);
     } else if (e.key.toLowerCase() === "f") {
       callbacks.toggleCinema(!state.fullscreenCanvas);
     } else if (e.key.toLowerCase() === "l") {
@@ -1364,6 +1424,7 @@ async function bindTauriEvents() {
     invalidatePlayerCache();
     invalidateCanvasCache();
     invalidateMiniCache();
+    invalidateVinylCache();
     renderAll(true);
   });
 
