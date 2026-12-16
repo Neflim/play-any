@@ -405,6 +405,7 @@ export function renderQuickDownloadModal(callbacks) {
 // ======================= Floating Mini-Player Renderer =======================
 let lastMiniTrackKey = "";
 let lastMiniPlayState = null;
+let lastMiniVolState = null;
 
 export function renderMiniPlayer(callbacks) {
   const shell = document.getElementById("mini-player-shell");
@@ -419,6 +420,7 @@ export function renderMiniPlayer(callbacks) {
   if (key !== lastMiniTrackKey) {
     lastMiniTrackKey = key;
     lastMiniPlayState = null;
+    lastMiniVolState = null;
     const coverSrc = track?.cover_url ? mediaUrl(track.cover_url) : null;
     const canvasSrc = track?.canvas_url ? mediaUrl(track.canvas_url) : null;
     const isGif = canvasSrc && /\.gif(\?|$)/i.test(track?.canvas_path || canvasSrc);
@@ -482,11 +484,26 @@ export function renderMiniPlayer(callbacks) {
     });
   }
 
-  // Only update play icon when state changes (never drop clicks!)
+  // Only update play & mute icons when state changes (never drop clicks!)
   const playBtn = shell.querySelector("#mini-play");
   if (playBtn && lastMiniPlayState !== pb.is_playing) {
     lastMiniPlayState = pb.is_playing;
     playBtn.innerHTML = pb.is_playing ? Icons.pause : Icons.play;
+  }
+
+  const muteBtn = shell.querySelector("#mini-mute");
+  const vol = pb.muted ? 0 : pb.volume;
+  const volState = vol <= 0.001 ? "mute" : vol < 0.45 ? "low" : "high";
+  if (muteBtn && lastMiniVolState !== volState) {
+    lastMiniVolState = volState;
+    muteBtn.innerHTML =
+      volState === "mute"
+        ? Icons.volumeMute
+        : volState === "low"
+          ? Icons.volumeLow
+          : Icons.volumeHigh;
+    muteBtn.classList.toggle("active", volState === "mute");
+    muteBtn.title = volState === "mute" ? "Activar sonido (M)" : "Silenciar (M)";
   }
 
   const dur = pb.duration_secs > 0 ? pb.duration_secs : track?.duration_secs || 0;
@@ -506,4 +523,5 @@ export function renderMiniPlayer(callbacks) {
 export function invalidateMiniCache() {
   lastMiniTrackKey = "";
   lastMiniPlayState = null;
+  lastMiniVolState = null;
 }
