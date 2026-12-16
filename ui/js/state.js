@@ -1,0 +1,181 @@
+// Reactive central state for Play Any
+export const state = {
+  library: {
+    tracks: [],
+    artists: [],
+    albums: [],
+    playlists: [],
+    folders: [],
+    download_any_detected: false,
+    download_any_output_dir: null,
+    download_any_audio_format: null,
+    ffmpeg_available: false,
+    ffmpeg_path: null,
+    media_base_url: "http://media.localhost",
+  },
+  config: {
+    folders: [],
+    sync_download_any_folder: true,
+    auto_match_canvas_by_id: true,
+    volume: 0.85,
+    muted: false,
+    shuffle: false,
+    repeat_mode: "off",
+    show_canvas_panel: true,
+  },
+  playback: {
+    track_id: null,
+    is_playing: false,
+    position_secs: 0,
+    duration_secs: 0,
+    volume: 0.85,
+    muted: false,
+    shuffle: false,
+    repeat_mode: "off",
+    queue: [],
+    queue_index: null,
+    rms_left: 0,
+    rms_right: 0,
+    sample_rate: 48000,
+    codec_active: null,
+  },
+  tracksById: new Map(),
+  view: { type: "home", param: null },
+  history: [],
+  historyIndex: -1,
+  searchQuery: "",
+  formatFilter: "ALL", // ALL | OPUS | FLAC | CANVAS
+  rightDrawerMode: "canvas", // canvas | queue | hidden
+  fullscreenCanvas: false,
+  accentRgb: [30, 215, 96],
+  isSeeking: false,
+};
+
+export function setLibrary(snapshot) {
+  state.library = snapshot;
+  state.tracksById = new Map();
+  for (const t of snapshot.tracks) {
+    state.tracksById.set(t.id, t);
+  }
+}
+
+export function getTrack(id) {
+  return id ? state.tracksById.get(id) || null : null;
+}
+
+export function getCurrentTrack() {
+  return getTrack(state.playback.track_id);
+}
+
+export function mediaUrl(relPath) {
+  if (!relPath) return null;
+  if (relPath.startsWith("http://") || relPath.startsWith("https://") || relPath.startsWith("media://")) {
+    return relPath;
+  }
+  const base = (state.library.media_base_url || "http://media.localhost").replace(/\/+$/, "");
+  return `${base}${relPath.startsWith("/") ? relPath : `/${relPath}`}`;
+}
+
+export function formatTime(secs) {
+  if (!Number.isFinite(secs) || secs < 0) return "0:00";
+  const total = Math.floor(secs);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+export function formatTotalDuration(secs) {
+  if (!Number.isFinite(secs) || secs <= 0) return "0 min";
+  const totalMin = Math.round(secs / 60);
+  if (totalMin < 60) return `${totalMin} min`;
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return m > 0 ? `${h} h ${m} min` : `${h} h`;
+}
+
+export function formatBytes(bytes) {
+  if (!bytes || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val.toFixed(idx >= 2 ? 1 : 0)} ${units[idx]}`;
+}
+
+export function escapeHtml(str) {
+  if (str == null) return "";
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+export function codecClass(codec) {
+  const c = (codec || "").toUpperCase();
+  if (c === "FLAC") return "badge-flac";
+  if (c === "OPUS") return "badge-opus";
+  if (c === "WAV" || c === "AIFF") return "badge-lossless";
+  return "badge-std";
+}
+
+export function getFilteredTracks(tracks) {
+  let list = tracks;
+  if (state.formatFilter === "OPUS") {
+    list = list.filter((t) => t.codec === "OPUS");
+  } else if (state.formatFilter === "FLAC") {
+    list = list.filter((t) => t.codec === "FLAC");
+  } else if (state.formatFilter === "CANVAS") {
+    list = list.filter((t) => Boolean(t.canvas_url));
+  }
+  const q = state.searchQuery.trim().toLowerCase();
+  if (q) {
+    list = list.filter(
+      (t) =>
+        t.title.toLowerCase().includes(q) ||
+        t.artist.toLowerCase().includes(q) ||
+        t.album.toLowerCase().includes(q) ||
+        t.codec.toLowerCase().includes(q)
+    );
+  }
+  return list;
+}
+
+export function navigate(type, param = null, pushHistory = true) {
+  if (pushHistory) {
+    state.history = state.history.slice(0, state.historyIndex + 1);
+    state.history.push({ type, param });
+    state.historyIndex = state.history.length - 1;
+  }
+  state.view = { type, param };
+}
+
+export function canGoBack() {
+  return state.historyIndex > 0;
+}
+
+export function canGoForward() {
+  return state.historyIndex >= 0 && state.historyIndex < state.history.length - 1;
+}
+
+export function goBack() {
+  if (!canGoBack()) return false;
+  state.historyIndex -= 1;
+  state.view = { ...state.history[state.historyIndex] };
+  return true;
+}
+
+export function goForward() {
+  if (!canGoForward()) return false;
+  state.historyIndex += 1;
+  state.view = { ...state.history[state.historyIndex] };
+  return true;
+}

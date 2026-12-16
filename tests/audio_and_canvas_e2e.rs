@@ -1,0 +1,218 @@
+use play_any_lib::canvas::{VideoIndex, extract_youtube_id, probe_video, trim_canvas_clip};
+use play_any_lib::config::find_ffmpeg_binary;
+use play_any_lib::library::metadata::read_track_metadata;
+use play_any_lib::models::CanvasTrimRequest;
+use std::fs::{self, File};
+use std::path::Path;
+use std::process::Command;
+use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::codecs::registry::CodecRegistry;
+use symphonia::core::common::Tier;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, TrackType};
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+use symphonia_opus::OpusDecoder;
+
+fn decode_entire_file_frames(path: &Path) -> usize {
+    let mut codecs = CodecRegistry::new();
+    symphonia::default::register_enabled_codecs(&mut codecs);
+    codecs.register_audio_decoder_at_tier::<OpusDecoder>(Tier::Fallback);
+
+    let file = File::open(path).expect("open audio");
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+
+    let mut format = symphonia::default::get_probe()
+        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
+        .expect("probe audio");
+
+    let track = format
+        .default_track(TrackType::Audio)
+        .or_else(|| format.first_track(TrackType::Audio))
+        .expect("audio track");
+    let track_id = track.id;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|p| p.audio())
+        .expect("audio codec params")
+        .clone();
+
+    let mut decoder = codecs
+        .make_audio_decoder(&params, &AudioDecoderOptions::default())
+        .expect("create audio decoder");
+
+    let mut total_frames = 0usize;
+    let mut scratch = Vec::new();
+    while let Some(packet) = format.next_packet().expect("next packet") {
+        if packet.track_id != track_id {
+            continue;
+        }
+        let decoded = decoder.decode(&packet).expect("decode packet");
+        scratch.clear();
+        decoded.copy_to_vec_interleaved::<f32>(&mut scratch);
+        total_frames += decoded.frames();
+    }
+    total_frames
+}
+
+#[test]
+fn verifies_youtube_id_and_canvas_auto_matching() {
+    assert_eq!(
+        extract_youtube_id("Daft Punk - Instant Crush [a5uQMwRMHcs]"),
+        Some("a5uQMwRMHcs".to_string())
+    );
+
+    let mut idx = VideoIndex::default();
+    let video_path = Path::new("C:\\Downloads\\Instant Crush [a5uQMwRMHcs].mp4").to_path_buf();
+    idx.insert(video_path.clone());
+
+    let matched = idx.match_for_track(Some("a5uQMwRMHcs"), "Other Name [a5uQMwRMHcs]");
+    assert_eq!(matched, Some(video_path));
+}
+
+#[test]
+fn verifies_real_opus_flac_decoding_metadata_and_10s_canvas_trim() {
+    let Some(ffmpeg) = find_ffmpeg_binary() else {
+        eprintln!("Skipping ffmpeg-generated media test: ffmpeg not found");
+        return;
+    };
+
+    let tmp_dir = std::env::temp_dir().join("play_any_e2e_test");
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir).unwrap();
+
+    // 1. Generate a real 2-second 48kHz stereo OPUS file with metadata
+    let opus_path = tmp_dir.join("Daft Punk - Veridis Quo [dQw4w9WgXcQ].opus");
+    let status = Command::new(&ffmpeg)
+        .args([
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=2",
+            "-ac",
+            "2",
+            "-c:a",
+            "libopus",
+            "-b:a",
+            "160k",
+            "-metadata",
+            "title=Veridis Quo",
+            "-metadata",
+            "artist=Daft Punk - Topic",
+            "-metadata",
+            "album=Discovery",
+            "-metadata",
+            "date=2001",
+        ])
+        .arg(&opus_path)
+        .status()
+        .expect("run ffmpeg opus");
+    assert!(status.success(), "ffmpeg failed generating opus");
+
+    let opus_track = read_track_metadata(&opus_path).expect("read opus metadata");
+    assert_eq!(opus_track.title, "Veridis Quo");
+    assert_eq!(opus_track.artist, "Daft Punk"); // verifies `- Topic` cleanup!
+    assert_eq!(opus_track.album, "Discovery");
+    assert_eq!(opus_track.codec, "OPUS");
+    assert_eq!(opus_track.youtube_id.as_deref(), Some("dQw4w9WgXcQ"));
+
+    let opus_frames = decode_entire_file_frames(&opus_path);
+    assert!(
+        opus_frames >= 80_000,
+        "Expected ~96000 decoded Opus frames, got {opus_frames}"
+    );
+
+    // 2. Generate a real 2-second 24-bit 96kHz Hi-Res FLAC file with metadata
+    let flac_path = tmp_dir.join("HiRes Track.flac");
+    let status = Command::new(&ffmpeg)
+        .args([
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=523:sample_rate=96000:duration=2",
+            "-ac",
+            "2",
+            "-c:a",
+            "flac",
+            "-sample_fmt",
+            "s32",
+            "-bits_per_raw_sample",
+            "24",
+            "-metadata",
+            "title=HiRes Test",
+            "-metadata",
+            "artist=Audiophile Artist",
+            "-metadata",
+            "album=Master Edition",
+        ])
+        .arg(&flac_path)
+        .status()
+        .expect("run ffmpeg flac");
+    assert!(status.success(), "ffmpeg failed generating flac");
+
+    let flac_track = read_track_metadata(&flac_path).expect("read flac metadata");
+    assert_eq!(flac_track.title, "HiRes Test");
+    assert_eq!(flac_track.codec, "FLAC");
+    assert!(flac_track.is_lossless);
+    assert_eq!(flac_track.sample_rate, Some(96_000));
+    assert!(flac_track.quality_badge.contains("FLAC"));
+
+    let flac_frames = decode_entire_file_frames(&flac_path);
+    assert!(
+        flac_frames >= 180_000,
+        "Expected ~192000 decoded 96kHz FLAC frames, got {flac_frames}"
+    );
+
+    // 3. Generate a 14-second synthetic MP4 video and trim a 10-second muted Canvas loop
+    let src_vid = tmp_dir.join("music_video.mp4");
+    let status = Command::new(&ffmpeg)
+        .args([
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=14:size=640x360:rate=24",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(&src_vid)
+        .status()
+        .expect("run ffmpeg video");
+    assert!(status.success(), "ffmpeg failed generating video");
+
+    let probed_vid = probe_video(&src_vid).expect("probe video");
+    assert!(probed_vid.duration_secs >= 13.5);
+
+    let trimmed = trim_canvas_clip(&CanvasTrimRequest {
+        track_id: "test_track_canvas".to_string(),
+        source_video_path: src_vid.to_string_lossy().to_string(),
+        start_secs: 2.0,
+        duration_secs: 10.0,
+    })
+    .expect("trim 10s canvas");
+
+    let trimmed_probe = probe_video(&trimmed).expect("probe trimmed canvas");
+    assert!(
+        trimmed_probe.duration_secs >= 9.5 && trimmed_probe.duration_secs <= 10.5,
+        "Expected ~10s Canvas loop, got {:.2}s",
+        trimmed_probe.duration_secs
+    );
+
+    let _ = fs::remove_file(&trimmed);
+    let _ = fs::remove_dir_all(&tmp_dir);
+}

@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Play Any</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <div id="workspace" class="workspace">
+      <!-- LEFT SIDEBAR -->
+      <aside class="panel sidebar">
+        <div class="brand-row">
+          <div class="brand-mark">
+            <div class="brand-icon" id="brand-icon"></div>
+            <div class="brand-text">
+              <span class="brand-name">Play Any</span>
+              <span class="brand-sub">Opus · FLAC Studio</span>
+            </div>
+          </div>
+          <span id="da-sync-badge" class="sync-pill" style="display:none;" title="Sincronizado con Download Any">
+            <span class="sync-dot"></span>2x1
+          </span>
+        </div>
+
+        <nav class="nav-group" id="primary-nav">
+          <button class="nav-item active" data-nav="home">
+            <span class="nav-icon" data-icon="home"></span>
+            <span>Inicio</span>
+          </button>
+          <button class="nav-item" data-nav="songs">
+            <span class="nav-icon" data-icon="music"></span>
+            <span>Canciones</span>
+            <span class="nav-count" id="nav-count-songs">0</span>
+          </button>
+          <button class="nav-item" data-nav="artists">
+            <span class="nav-icon" data-icon="artist"></span>
+            <span>Artistas</span>
+            <span class="nav-count" id="nav-count-artists">0</span>
+          </button>
+          <button class="nav-item" data-nav="albums">
+            <span class="nav-icon" data-icon="album"></span>
+            <span>Álbumes</span>
+            <span class="nav-count" id="nav-count-albums">0</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-divider"></div>
+
+        <div class="library-section">
+          <div class="library-header">
+            <span>Tu biblioteca</span>
+            <button id="btn-new-playlist" class="icon-btn-sm" title="Crear nueva playlist"></button>
+          </div>
+
+          <div class="playlists-scroll" id="sidebar-playlists"></div>
+        </div>
+
+        <div class="sidebar-footer">
+          <button class="nav-item" data-nav="settings" id="nav-settings">
+            <span class="nav-icon" data-icon="settings"></span>
+            <span>Configuración & 2x1</span>
+          </button>
+        </div>
+      </aside>
+
+      <!-- CENTER MAIN STAGE -->
+      <main class="panel main-panel">
+        <header class="topbar">
+          <div class="history-btns">
+            <button id="btn-back" class="round-btn" title="Atrás" disabled></button>
+            <button id="btn-forward" class="round-btn" title="Adelante" disabled></button>
+          </div>
+
+          <div class="search-box">
+            <span id="search-icon-slot"></span>
+            <input
+              id="search-input"
+              type="text"
+              placeholder="Buscar canción, artista, álbum o formato..."
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button id="search-clear" class="search-clear" style="display:none;" title="Limpiar"></button>
+          </div>
+
+          <div class="filter-pills" id="format-filters">
+            <button class="pill active" data-filter="ALL">Todos</button>
+            <button class="pill pill-opus" data-filter="OPUS">OPUS</button>
+            <button class="pill pill-flac" data-filter="FLAC">FLAC</button>
+            <button class="pill" data-filter="CANVAS">Canvas</button>
+          </div>
+
+          <div class="topbar-actions">
+            <button id="btn-add-folder" class="btn-ghost" title="Agregar carpeta de música"></button>
+            <button id="btn-rescan" class="round-btn" title="Re-escanear biblioteca"></button>
+          </div>
+        </header>
+
+        <div id="main-scroll" class="main-scroll"></div>
+      </main>
+
+      <!-- RIGHT PANEL: NOW PLAYING CANVAS & QUEUE -->
+      <aside class="panel right-panel" id="right-panel">
+        <div class="right-header">
+          <div class="right-tabs">
+            <button class="right-tab active" data-right-tab="canvas">Ahora suena</button>
+            <button class="right-tab" data-right-tab="queue">Cola</button>
+          </div>
+          <button id="btn-close-right" class="icon-btn-sm" title="Ocultar panel"></button>
+        </div>
+        <div id="right-body" class="right-body"></div>
+      </aside>
+    </div>
+
+    <!-- BOTTOM PLAYER BAR -->
+    <footer class="player-bar">
+      <div class="player-left">
+        <div id="player-cover" class="player-cover" title="Abrir vista inmersiva"></div>
+        <div class="player-meta">
+          <div id="player-title" class="player-title">Sin reproducción</div>
+          <div class="player-artist-row">
+            <span id="player-artist" class="player-artist">Elegí una canción para empezar</span>
+            <span id="player-badge" class="codec-badge badge-std" style="display:none;"></span>
+          </div>
+        </div>
+        <button id="player-like" class="ctrl-btn" title="Me gusta (L)" style="display:none;"></button>
+      </div>
+
+      <div class="player-center">
+        <div class="transport-row">
+          <button id="btn-shuffle" class="ctrl-btn" title="Aleatorio"></button>
+          <button id="btn-prev" class="ctrl-btn" title="Anterior"></button>
+          <button id="btn-play" class="play-btn" title="Reproducir / Pausar (Espacio)"></button>
+          <button id="btn-next" class="ctrl-btn" title="Siguiente"></button>
+          <button id="btn-repeat" class="ctrl-btn" title="Repetir"></button>
+        </div>
+        <div class="progress-row">
+          <span id="time-current" class="time-label">0:00</span>
+          <input id="seek-slider" class="range-slider" type="range" min="0" max="1000" value="0" />
+          <span id="time-total" class="time-label right">0:00</span>
+        </div>
+      </div>
+
+      <div class="player-right">
+        <button id="btn-toggle-canvas" class="ctrl-btn active" title="Panel Ahora suena / Canvas"></button>
+        <button id="btn-toggle-queue" class="ctrl-btn" title="Cola de reproducción"></button>
+        <button id="btn-cinema" class="ctrl-btn" title="Modo Cine / Canvas Pantalla Completa (F)"></button>
+        <div class="vol-wrap">
+          <button id="btn-mute" class="ctrl-btn" title="Silenciar (M)"></button>
+          <input id="volume-slider" class="range-slider" type="range" min="0" max="100" value="85" />
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- FULLSCREEN CINEMA CANVAS OVERLAY -->
+  <div id="cinema-overlay" class="cinema-overlay"></div>
+
+  <!-- MODAL: CANVAS STUDIO / 10s LOOP TRIMMER -->
+  <div id="modal-canvas" class="modal-backdrop">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Estudio de Canvas (Loop 10s+)</h3>
+        <button class="icon-btn-sm modal-close" data-close="modal-canvas"></button>
+      </div>
+      <div class="modal-body" id="modal-canvas-body"></div>
+      <div class="modal-foot" id="modal-canvas-foot"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: CREATE / EDIT PLAYLIST -->
+  <div id="modal-playlist" class="modal-backdrop">
+    <div class="modal-card" style="max-width: 440px;">
+      <div class="modal-head">
+        <h3 id="modal-playlist-heading">Nueva playlist</h3>
+        <button class="icon-btn-sm modal-close" data-close="modal-playlist"></button>
+      </div>
+      <div class="modal-body">
+        <div class="field-group">
+          <label class="field-label" for="pl-name-input">Nombre</label>
+          <input id="pl-name-input" class="text-input" type="text" placeholder="Ej: Noche en FLAC, Viaje, Favoritos..." />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="pl-desc-input">Descripción (opcional)</label>
+          <input id="pl-desc-input" class="text-input" type="text" placeholder="Una breve descripción..." />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-secondary modal-close" data-close="modal-playlist">Cancelar</button>
+        <button id="btn-save-playlist" class="btn-primary">Guardar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: EDIT TRACK METADATA -->
+  <div id="modal-track-edit" class="modal-backdrop">
+    <div class="modal-card" style="max-width: 460px;">
+      <div class="modal-head">
+        <h3>Editar datos de la canción</h3>
+        <button class="icon-btn-sm modal-close" data-close="modal-track-edit"></button>
+      </div>
+      <div class="modal-body">
+        <div class="field-group">
+          <label class="field-label" for="edit-title-input">Título</label>
+          <input id="edit-title-input" class="text-input" type="text" />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="edit-artist-input">Artista</label>
+          <input id="edit-artist-input" class="text-input" type="text" />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="edit-album-input">Álbum</label>
+          <input id="edit-album-input" class="text-input" type="text" />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-secondary modal-close" data-close="modal-track-edit">Cancelar</button>
+        <button id="btn-save-track-edit" class="btn-primary">Guardar cambios</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CONTEXT MENU -->
+  <div id="context-menu" class="context-menu"></div>
+
+  <!-- GLOBAL DRAG & DROP VIDEO OVERLAY -->
+  <div id="drop-overlay" class="drop-overlay">
+    <div class="drop-overlay-inner">
+      <div class="drop-overlay-icon" id="drop-overlay-icon"></div>
+      <h2 style="font-size:22px;font-weight:800;">Soltá un video para crear un Canvas</h2>
+      <p id="drop-overlay-sub" style="color:var(--text-secondary);font-size:13.5px;">
+        Podrás elegir el fragmento exacto de 10+ segundos en loop estilo Spotify.
+      </p>
+    </div>
+  </div>
+
+  <!-- TOAST STACK -->
+  <div id="toast-stack" class="toast-stack"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
