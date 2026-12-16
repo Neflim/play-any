@@ -13,6 +13,10 @@ data class PersistedUserState(
     val uiPalette: AndroidPalette = AndroidPalette.EMERALD,
     val eqEnabled: Boolean = false,
     val eqPreset: EqPreset = EqPreset.FLAT,
+    /** Normalized relative folders like "Music/", "Download/Musica/". Defaults to Music/ only! */
+    val musicFolders: List<String> = listOf("Music/"),
+    val includeSubfolders: Boolean = true,
+    val excludeVoiceAndSystemAudio: Boolean = true,
     val likedTrackIds: Set<Long> = emptySet(),
     val playlists: List<Playlist> = emptyList(),
     val customTrackCovers: Map<Long, String> = emptyMap(),
@@ -73,11 +77,23 @@ class UserStateStore(context: Context) {
                 obj.keys().forEach { k -> k.toLongOrNull()?.let { id -> lastPlayed[id] = obj.optLong(k, 0L) } }
             }
 
+            val folders = mutableListOf<String>()
+            val hasFoldersKey = root.has("musicFolders")
+            root.optJSONArray("musicFolders")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val f = normalizeFolderPath(arr.optString(i, ""))
+                    if (f.isNotEmpty() && f !in folders) folders.add(f)
+                }
+            }
+
             PersistedUserState(
                 uiLayout = AndroidUiLayout.fromId(root.optString("uiLayout", "").ifBlank { null }),
                 uiPalette = AndroidPalette.fromId(root.optString("uiPalette", "").ifBlank { null }),
                 eqEnabled = root.optBoolean("eqEnabled", false),
                 eqPreset = EqPreset.fromId(root.optString("eqPreset", "").ifBlank { null }),
+                musicFolders = if (hasFoldersKey) folders else listOf("Music/"),
+                includeSubfolders = root.optBoolean("includeSubfolders", true),
+                excludeVoiceAndSystemAudio = root.optBoolean("excludeVoiceAndSystemAudio", true),
                 likedTrackIds = liked,
                 playlists = playlists,
                 customTrackCovers = covers,
@@ -96,6 +112,12 @@ class UserStateStore(context: Context) {
         root.put("uiPalette", state.uiPalette.id)
         root.put("eqEnabled", state.eqEnabled)
         root.put("eqPreset", state.eqPreset.id)
+        root.put("includeSubfolders", state.includeSubfolders)
+        root.put("excludeVoiceAndSystemAudio", state.excludeVoiceAndSystemAudio)
+
+        val folderArr = JSONArray()
+        state.musicFolders.forEach { folderArr.put(normalizeFolderPath(it)) }
+        root.put("musicFolders", folderArr)
 
         val likedArr = JSONArray()
         state.likedTrackIds.forEach { likedArr.put(it) }
@@ -132,5 +154,16 @@ class UserStateStore(context: Context) {
         root.put("lastPlayed", lpObj)
 
         prefs.edit().putString("state_json", root.toString()).apply()
+    }
+
+    companion object {
+        fun normalizeFolderPath(raw: String): String {
+            val cleaned = raw
+                .replace('\\', '/')
+                .trim()
+                .trimStart('/')
+                .trimEnd('/')
+            return if (cleaned.isEmpty()) "" else "$cleaned/"
+        }
     }
 }

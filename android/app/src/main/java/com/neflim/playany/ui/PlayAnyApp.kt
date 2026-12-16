@@ -118,6 +118,7 @@ fun PlayAnyApp(
     val context = LocalContext.current
     val userState by viewModel.userState.collectAsState()
     val tracks by viewModel.tracks.collectAsState()
+    val detectedFolders by viewModel.detectedFolders.collectAsState()
     val playback by viewModel.playback.collectAsState()
     val adaptiveColor by viewModel.adaptiveColor.collectAsState()
     val isScanning by viewModel.isScanning.collectAsState()
@@ -184,6 +185,14 @@ fun PlayAnyApp(
         }
         pendingCoverPlaylistId = null
         pendingCoverTrackId = null
+    }
+
+    val folderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.addMusicFolderFromTreeUri(uri)
+        }
     }
 
     val videoPicker = rememberLauncherForActivityResult(
@@ -283,6 +292,8 @@ fun PlayAnyApp(
                         PermissionEmptyState(
                             hasPermission = hasAudioPermission,
                             isScanning = isScanning,
+                            selectedFolders = userState.musicFolders,
+                            detectedFolders = detectedFolders,
                             onRequestPermission = {
                                 val perms = buildList {
                                     add(audioPermission)
@@ -292,6 +303,8 @@ fun PlayAnyApp(
                                 }.toTypedArray()
                                 permLauncher.launch(perms)
                             },
+                            onPickFolder = { folderPicker.launch(null) },
+                            onAddDetectedFolder = { viewModel.addMusicFolder(it) },
                             onRescan = { viewModel.scanLibrary(triggerSystemRescan = true) },
                         )
                     } else {
@@ -312,6 +325,7 @@ fun PlayAnyApp(
                                     activeTab = NavTab.PLAYLISTS
                                 },
                                 onOpenAppearance = { activeTab = NavTab.SETTINGS },
+                                onPickFolder = { folderPicker.launch(null) },
                                 onRescan = { viewModel.scanLibrary(triggerSystemRescan = true) },
                                 onOpenTrackMenu = { menuTrack = it },
                                 bottomPadding = contentPad,
@@ -358,12 +372,18 @@ fun PlayAnyApp(
                             )
                             NavTab.SETTINGS -> SettingsScreen(
                                 userState = userState,
+                                detectedFolders = detectedFolders,
                                 trackCount = tracks.size,
                                 updateInfo = updateInfo,
                                 checkingUpdates = checkingUpdates,
                                 onSelectLayout = { viewModel.setUiLayout(it) },
                                 onSelectPalette = { viewModel.setUiPalette(it) },
                                 onUpdateEq = { en, pr -> viewModel.updateEq(en, pr) },
+                                onPickFolder = { folderPicker.launch(null) },
+                                onAddFolder = { viewModel.addMusicFolder(it) },
+                                onRemoveFolder = { viewModel.removeMusicFolder(it) },
+                                onToggleSubfolders = { viewModel.setIncludeSubfolders(it) },
+                                onToggleExcludeJunk = { viewModel.setExcludeVoiceAndSystemAudio(it) },
                                 onRescan = { viewModel.scanLibrary(triggerSystemRescan = true) },
                                 onCheckUpdates = { viewModel.checkUpdates() },
                                 bottomPadding = contentPad,

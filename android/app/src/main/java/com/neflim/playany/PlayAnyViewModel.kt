@@ -22,6 +22,7 @@ import com.neflim.playany.data.UpdateChecker
 import com.neflim.playany.data.UserStateStore
 import com.neflim.playany.model.AndroidPalette
 import com.neflim.playany.model.AndroidUiLayout
+import com.neflim.playany.model.DetectedMusicFolder
 import com.neflim.playany.model.EqPreset
 import com.neflim.playany.model.PlaybackUiState
 import com.neflim.playany.model.Playlist
@@ -49,6 +50,9 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
 
     private val _tracks = MutableStateFlow<List<Track>>(emptyList())
     val tracks: StateFlow<List<Track>> = _tracks.asStateFlow()
+
+    private val _detectedFolders = MutableStateFlow<List<DetectedMusicFolder>>(emptyList())
+    val detectedFolders: StateFlow<List<DetectedMusicFolder>> = _detectedFolders.asStateFlow()
 
     private val _playback = MutableStateFlow(PlaybackUiState())
     val playback: StateFlow<PlaybackUiState> = _playback.asStateFlow()
@@ -156,9 +160,14 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
 
     fun scanLibrary(triggerSystemRescan: Boolean = false) {
         val ctx = getApplication<Application>()
+        val st = _userState.value
         _isScanning.value = true
         if (triggerSystemRescan) {
-            LibraryScanner.triggerMediaRescan(ctx) {
+            LibraryScanner.triggerMediaRescan(
+                context = ctx,
+                selectedFolders = st.musicFolders,
+                includeSubfolders = st.includeSubfolders,
+            ) {
                 viewModelScope.launch {
                     loadTracksFromStore()
                     showToast("Biblioteca actualizada")
@@ -170,13 +179,55 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private suspend fun loadTracksFromStore() {
-        val list = LibraryScanner.scanDeviceTracks(getApplication(), _userState.value)
-        _tracks.value = list
+        val scan = LibraryScanner.scanDeviceTracks(getApplication(), _userState.value)
+        _tracks.value = scan.tracks
+        _detectedFolders.value = scan.detectedFolders
         _isScanning.value = false
         val curId = _playback.value.currentTrackId
         if (curId != null) {
-            extractCoverAccent(list.firstOrNull { it.id == curId }?.effectiveCoverUri)
+            extractCoverAccent(scan.tracks.firstOrNull { it.id == curId }?.effectiveCoverUri)
         }
+    }
+
+    fun addMusicFolderFromTreeUri(uri: Uri) {
+        val rel = LibraryScanner.treeUriToRelativePath(uri)
+        if (rel == null) {
+            showToast("Elegí una carpeta específica (por ejemplo Music o Download/Musica)")
+            return
+        }
+        addMusicFolder(rel)
+    }
+
+    fun addMusicFolder(relativePath: String) {
+        val norm = UserStateStore.normalizeFolderPath(relativePath)
+        if (norm.isEmpty()) return
+        val existing = _userState.value.musicFolders
+        if (existing.any { it.equals(norm, ignoreCase = true) }) {
+            showToast("La carpeta ${norm.trimEnd('/')} ya está agregada")
+            return
+        }
+        updateUserState { it.copy(musicFolders = it.musicFolders + norm) }
+        showToast("Carpeta agregada: ${norm.trimEnd('/')}")
+        scanLibrary(triggerSystemRescan = true)
+    }
+
+    fun removeMusicFolder(relativePath: String) {
+        val norm = UserStateStore.normalizeFolderPath(relativePath)
+        updateUserState { st ->
+            st.copy(musicFolders = st.musicFolders.filterNot { it.equals(norm, ignoreCase = true) })
+        }
+        showToast("Carpeta quitada: ${norm.trimEnd('/')}")
+        scanLibrary(triggerSystemRescan = false)
+    }
+
+    fun setIncludeSubfolders(enabled: Boolean) {
+        updateUserState { it.copy(includeSubfolders = enabled) }
+        scanLibrary(triggerSystemRescan = false)
+    }
+
+    fun setExcludeVoiceAndSystemAudio(enabled: Boolean) {
+        updateUserState { it.copy(excludeVoiceAndSystemAudio = enabled) }
+        scanLibrary(triggerSystemRescan = false)
     }
 
     fun currentTrack(): Track? {

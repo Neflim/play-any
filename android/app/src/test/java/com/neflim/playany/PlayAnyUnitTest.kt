@@ -46,4 +46,45 @@ class PlayAnyUnitTest {
         assertEquals(AndroidPalette.ADAPTIVE, AndroidPalette.fromId("adaptive"))
         assertEquals("3:05", formatDuration(185_000L))
     }
+
+    @Test
+    fun strictAudioFilterRejectsVideosAndRandomFormats() {
+        assertTrue(LibraryScanner.isAllowedAudioFormat("song.opus", "audio/ogg"))
+        assertTrue(LibraryScanner.isAllowedAudioFormat("album.flac", "audio/flac"))
+        assertTrue(LibraryScanner.isAllowedAudioFormat("track.m4a", "audio/mp4"))
+        assertTrue(LibraryScanner.isAllowedAudioFormat("song.mp3", "audio/mpeg"))
+
+        assertFalse(LibraryScanner.isAllowedAudioFormat("clip.webm", "video/webm"))
+        assertFalse(LibraryScanner.isAllowedAudioFormat("clip.webm", "audio/webm"))
+        assertFalse(LibraryScanner.isAllowedAudioFormat("video.mp4", "video/mp4"))
+        assertFalse(LibraryScanner.isAllowedAudioFormat("voice.amr", "audio/amr"))
+        assertFalse(LibraryScanner.isAllowedAudioFormat("voice.3gp", "audio/3gpp"))
+    }
+
+    @Test
+    fun excludesWhatsappVoiceNotesAndSystemAudio() {
+        assertTrue(
+            LibraryScanner.isJunkAudioOrFolder(
+                "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Voice Notes/",
+                "PTT-20261216-WA0003.opus",
+            )
+        )
+        assertTrue(LibraryScanner.isJunkAudioOrFolder("Download/", "PTT-20261216-WA0001.opus"))
+        assertTrue(LibraryScanner.isJunkAudioOrFolder("Recordings/Call/", "call_123.m4a"))
+        assertTrue(LibraryScanner.isJunkAudioOrFolder("Ringtones/", "tone.ogg"))
+
+        assertFalse(LibraryScanner.isJunkAudioOrFolder("Music/Lana Del Rey/", "West Coast.opus"))
+        assertFalse(LibraryScanner.isJunkAudioOrFolder("Download/Musica/", "Instant Crush.flac"))
+    }
+
+    @Test
+    fun folderMatchingRespectsSelectedFoldersAndSubfoldersFlag() {
+        val selected = listOf("Music/")
+        assertTrue(LibraryScanner.matchesSelectedFolders("Music/", selected, includeSubfolders = true))
+        assertTrue(LibraryScanner.matchesSelectedFolders("Music/FLAC/Discovery/", selected, includeSubfolders = true))
+        assertFalse(LibraryScanner.matchesSelectedFolders("Download/", selected, includeSubfolders = true))
+
+        assertTrue(LibraryScanner.matchesSelectedFolders("Music/", selected, includeSubfolders = false))
+        assertFalse(LibraryScanner.matchesSelectedFolders("Music/FLAC/", selected, includeSubfolders = false))
+    }
 }

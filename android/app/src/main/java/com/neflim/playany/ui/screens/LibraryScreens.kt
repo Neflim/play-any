@@ -80,6 +80,7 @@ import com.neflim.playany.BuildConfig
 import com.neflim.playany.data.PersistedUserState
 import com.neflim.playany.model.AndroidPalette
 import com.neflim.playany.model.AndroidUiLayout
+import com.neflim.playany.model.DetectedMusicFolder
 import com.neflim.playany.model.EqPreset
 import com.neflim.playany.model.Playlist
 import com.neflim.playany.model.Track
@@ -95,14 +96,19 @@ import java.util.Calendar
 fun PermissionEmptyState(
     hasPermission: Boolean,
     isScanning: Boolean,
+    selectedFolders: List<String>,
+    detectedFolders: List<DetectedMusicFolder>,
     onRequestPermission: () -> Unit,
+    onPickFolder: () -> Unit,
+    onAddDetectedFolder: (String) -> Unit,
     onRescan: () -> Unit,
 ) {
     val colors = LocalPlayAnyColors.current
+    val activeLabel = selectedFolders.joinToString(", ") { it.trimEnd('/') }.ifBlank { "Ninguna" }
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(28.dp),
+            .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -122,7 +128,7 @@ fun PermissionEmptyState(
         }
         Spacer(Modifier.height(16.dp))
         Text(
-            text = if (!hasPermission) "Permiso para leer tu música" else "Sin canciones detectadas",
+            text = if (!hasPermission) "Permiso para leer tu música" else "Elegí tus carpetas de música",
             color = colors.textPrimary,
             fontSize = 20.sp,
             fontWeight = FontWeight.ExtraBold,
@@ -132,29 +138,88 @@ fun PermissionEmptyState(
             text = if (!hasPermission) {
                 "Play Any necesita acceso a tus archivos de audio locales para reproducir tus canciones en Opus, FLAC, M4A y MP3."
             } else {
-                "Copiá tus canciones de Download Any (Opus o FLAC) en la carpeta Music o Download del celular y tocá Re-escanear."
+                "Para evitar audios sueltos de Descargas o WhatsApp, Play Any solo lee tus carpetas elegidas (actual: $activeLabel). Elegí dónde guardás tu música:"
             },
             color = colors.textSecondary,
             fontSize = 13.5.sp,
             lineHeight = 19.sp,
         )
-        Spacer(Modifier.height(20.dp))
-        Button(
-            onClick = if (!hasPermission) onRequestPermission else onRescan,
-            colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
-            shape = CircleShape,
-            enabled = !isScanning,
-        ) {
-            Icon(
-                imageVector = if (!hasPermission) Icons.Rounded.FolderOpen else Icons.Rounded.Refresh,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.height(18.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = if (!hasPermission) onRequestPermission else onPickFolder,
+                colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                shape = CircleShape,
+                enabled = !isScanning,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.FolderOpen,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (!hasPermission) "Dar permiso de música" else "+ Elegir carpeta",
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            if (hasPermission) {
+                OutlinedButton(
+                    onClick = onRescan,
+                    shape = CircleShape,
+                    enabled = !isScanning,
+                ) {
+                    Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isScanning) "Escaneando..." else "Re-escanear")
+                }
+            }
+        }
+
+        if (hasPermission && detectedFolders.isNotEmpty()) {
+            Spacer(Modifier.height(22.dp))
             Text(
-                text = if (!hasPermission) "Dar permiso de música" else if (isScanning) "Escaneando..." else "Re-escanear carpetas",
-                fontWeight = FontWeight.Bold,
+                text = "Carpetas con música detectadas (tocá para agregar):",
+                color = colors.textMuted,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
             )
+            Spacer(Modifier.height(8.dp))
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                detectedFolders.take(5).forEach { folder ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.bgElevated)
+                            .border(1.dp, colors.borderSubtle, RoundedCornerShape(12.dp))
+                            .clickable { onAddDetectedFolder(folder.relativePath) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = folder.displayName,
+                            color = colors.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "+ ${folder.trackCount} temas",
+                            color = colors.accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -169,6 +234,7 @@ fun HomeScreen(
     onOpenArtist: (String) -> Unit,
     onOpenPlaylist: (String) -> Unit,
     onOpenAppearance: () -> Unit,
+    onPickFolder: () -> Unit,
     onRescan: () -> Unit,
     onOpenTrackMenu: (Track) -> Unit,
     bottomPadding: PaddingValues,
@@ -224,6 +290,15 @@ fun HomeScreen(
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    IconButton(
+                        onClick = onPickFolder,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(colors.bgElevated),
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = "Agregar carpeta", tint = colors.textPrimary)
+                    }
                     IconButton(
                         onClick = onOpenAppearance,
                         modifier = Modifier
@@ -990,12 +1065,18 @@ fun PlaylistsScreen(
 @Composable
 fun SettingsScreen(
     userState: PersistedUserState,
+    detectedFolders: List<DetectedMusicFolder>,
     trackCount: Int,
     updateInfo: UpdateCheckInfo?,
     checkingUpdates: Boolean,
     onSelectLayout: (AndroidUiLayout) -> Unit,
     onSelectPalette: (AndroidPalette) -> Unit,
     onUpdateEq: (Boolean, EqPreset) -> Unit,
+    onPickFolder: () -> Unit,
+    onAddFolder: (String) -> Unit,
+    onRemoveFolder: (String) -> Unit,
+    onToggleSubfolders: (Boolean) -> Unit,
+    onToggleExcludeJunk: (Boolean) -> Unit,
     onRescan: () -> Unit,
     onCheckUpdates: () -> Unit,
     bottomPadding: PaddingValues,
@@ -1016,6 +1097,155 @@ fun SettingsScreen(
         item {
             Text("Configuración y Apariencia", color = colors.textPrimary, fontSize = 24.sp, fontWeight = FontWeight.Black)
             Text("Play Any Android v${BuildConfig.VERSION_NAME} · $trackCount temas locales", color = colors.textSecondary, fontSize = 12.5.sp)
+        }
+
+        // 0. Music Folders & Strict Audio Filter (just like PC Play Any!)
+        item {
+            SettingsCard(title = "Carpetas de música y formatos", icon = Icons.Rounded.FolderOpen) {
+                Text(
+                    "Elegí exactamente de qué carpetas saca la música Play Any (solo audio: OPUS, FLAC, M4A, MP3, WAV, AAC, OGG).",
+                    color = colors.textSecondary,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+
+                if (userState.musicFolders.isEmpty()) {
+                    Text(
+                        "No hay carpetas seleccionadas. Tocá \"+ Elegir carpeta\" para agregar tu carpeta de música.",
+                        color = colors.gold,
+                        fontSize = 12.5.sp,
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        userState.musicFolders.forEach { folder ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.bgPanel)
+                                    .border(1.dp, colors.borderSubtle, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Rounded.FolderOpen, null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = folder.trimEnd('/'),
+                                    color = colors.textPrimary,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                IconButton(
+                                    onClick = { onRemoveFolder(folder) },
+                                    modifier = Modifier.size(30.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Delete, "Quitar carpeta", tint = colors.danger, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onPickFolder,
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                        shape = CircleShape,
+                    ) {
+                        Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Elegir carpeta", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(onClick = onRescan, shape = CircleShape) {
+                        Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Re-escanear")
+                    }
+                }
+
+                val unselectedDetected = remember(detectedFolders, userState.musicFolders) {
+                    detectedFolders.filter { df ->
+                        userState.musicFolders.none { sel -> sel.equals(df.relativePath, ignoreCase = true) }
+                    }
+                }
+                if (unselectedDetected.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "Otras carpetas detectadas con música:",
+                        color = colors.textMuted,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        unselectedDetected.take(5).forEach { df ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(colors.bgPanel.copy(alpha = 0.7f))
+                                    .clickable { onAddFolder(df.relativePath) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = df.displayName,
+                                    color = colors.textPrimary,
+                                    fontSize = 12.5.sp,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "+ Agregar (${df.trackCount})",
+                                    color = colors.accent,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Incluir subcarpetas", color = colors.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Escanea álbumes o artistas dentro de tus carpetas elegidas.", color = colors.textSecondary, fontSize = 11.5.sp)
+                    }
+                    Switch(
+                        checked = userState.includeSubfolders,
+                        onCheckedChange = onToggleSubfolders,
+                        colors = SwitchDefaults.colors(checkedThumbColor = colors.onAccent, checkedTrackColor = colors.accent),
+                    )
+                }
+
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Ignorar WhatsApp y grabaciones", color = colors.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Evita notas de voz, audios de chat, tonos y notificaciones.", color = colors.textSecondary, fontSize = 11.5.sp)
+                    }
+                    Switch(
+                        checked = userState.excludeVoiceAndSystemAudio,
+                        onCheckedChange = onToggleExcludeJunk,
+                        colors = SwitchDefaults.colors(checkedThumbColor = colors.onAccent, checkedTrackColor = colors.accent),
+                    )
+                }
+            }
         }
 
         // 1. UI Layouts
@@ -1171,21 +1401,15 @@ fun SettingsScreen(
             }
         }
 
-        // 4. Widget Info & Library Rescan
+        // 4. Widget Info
         item {
-            SettingsCard(title = "Widget de inicio y biblioteca", icon = Icons.Rounded.Widgets) {
+            SettingsCard(title = "Widget de pantalla de inicio", icon = Icons.Rounded.Widgets) {
                 Text(
                     "Mantené presionada la pantalla de inicio de tu Android → Widgets → \"Play Any · Reproductor\" para controlar tu música sin abrir la app.",
                     color = colors.textSecondary,
                     fontSize = 12.5.sp,
                     lineHeight = 18.sp,
                 )
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(onClick = onRescan, shape = CircleShape) {
-                    Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Re-escanear carpetas Music y Download")
-                }
             }
         }
 

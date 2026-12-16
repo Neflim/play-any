@@ -45,6 +45,13 @@ data class Playlist(
     val customCoverUri: String? = null,
 )
 
+@Immutable
+data class DetectedMusicFolder(
+    val relativePath: String,
+    val displayName: String,
+    val trackCount: Int,
+)
+
 enum class AndroidUiLayout(
     val id: String,
     val displayName: String,
