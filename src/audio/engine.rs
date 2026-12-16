@@ -41,8 +41,6 @@ enum EngineCommand {
         known_duration: f64,
         auto_play: bool,
     },
-    Play,
-    Pause,
     Stop,
     Seek(f64),
     Shutdown,
@@ -51,12 +49,11 @@ enum EngineCommand {
 struct SharedAudioBuffer {
     /// Interleaved stereo `f32` frames at `device_sample_rate`.
     samples: Mutex<VecDeque<f32>>,
+    has_active_track: AtomicBool,
     is_playing: AtomicBool,
     decoder_eof: AtomicBool,
     volume_bits: AtomicU32,
     muted: AtomicBool,
-    /// Current playback position in milliseconds (updated from output callback + seeks).
-    position_ms: AtomicU64,
     duration_ms: AtomicU64,
     rms_left_bits: AtomicU32,
     rms_right_bits: AtomicU32,
@@ -73,11 +70,11 @@ impl SharedAudioBuffer {
     fn new(device_sample_rate: u32, volume: f32, muted: bool) -> Self {
         Self {
             samples: Mutex::new(VecDeque::with_capacity(device_sample_rate as usize * 2)),
+            has_active_track: AtomicBool::new(false),
             is_playing: AtomicBool::new(false),
             decoder_eof: AtomicBool::new(false),
             volume_bits: AtomicU32::new(volume.clamp(0.0, 1.0).to_bits()),
             muted: AtomicBool::new(muted),
-            position_ms: AtomicU64::new(0),
             duration_ms: AtomicU64::new(0),
             rms_left_bits: AtomicU32::new(0.0f32.to_bits()),
             rms_right_bits: AtomicU32::new(0.0f32.to_bits()),
@@ -95,14 +92,13 @@ impl SharedAudioBuffer {
         }
         let v = f32::from_bits(self.volume_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0);
         // Perceptual volume curve (feels natural like Spotify)
-        v.powf(1.75)
+        v.powf(1.85)
     }
 
     fn set_anchor(&self, pos_secs: f64) {
         let ms = (pos_secs.max(0.0) * 1000.0) as u64;
         self.anchor_position_ms.store(ms, Ordering::Release);
         self.played_frames_since_anchor.store(0, Ordering::Release);
-        self.position_ms.store(ms, Ordering::Release);
     }
 
     fn current_position_secs(&self) -> f64 {
@@ -188,6 +184,14 @@ impl AudioEngine {
         if !path.is_file() {
             bail!("El archivo de audio no existe: {}", path.display());
         }
+        // Immediately reflect active intent so UI never flickers while decoder opens the file
+        self.shared.has_active_track.store(true, Ordering::Release);
+        self.shared.is_playing.store(auto_play, Ordering::Release);
+        self.shared
+            .duration_ms
+            .store((known_duration.max(0.0) * 1000.0) as u64, Ordering::Relaxed);
+        self.shared.set_anchor(0.0);
+
         self.cmd_tx
             .send(EngineCommand::LoadAndPlay {
                 path: path.to_path_buf(),
@@ -199,20 +203,46 @@ impl AudioEngine {
         Ok(())
     }
 
-    pub fn play(&self) {
-        let _ = self.cmd_tx.send(EngineCommand::Play);
+    /// Synchronous, zero-latency play (no mpsc roundtrip race!).
+    pub fn play(&self) -> bool {
+        if self.shared.has_active_track.load(Ordering::Acquire) {
+            self.shared.is_playing.store(true, Ordering::Release);
+            true
+        } else {
+            false
+        }
     }
 
+    /// Synchronous, zero-latency pause (CPAL callback fades out smoothly immediately).
     pub fn pause(&self) {
-        let _ = self.cmd_tx.send(EngineCommand::Pause);
+        self.shared.is_playing.store(false, Ordering::Release);
+    }
+
+    /// Atomically toggles play/pause and returns `(now_playing, position_secs)`.
+    pub fn toggle_play_pause(&self) -> (bool, f64) {
+        if !self.shared.has_active_track.load(Ordering::Acquire) {
+            return (false, 0.0);
+        }
+        let was_playing = self.shared.is_playing.fetch_xor(true, Ordering::AcqRel);
+        let now_playing = !was_playing;
+        (now_playing, self.shared.current_position_secs())
+    }
+
+    pub fn is_playing_fast(&self) -> bool {
+        self.shared.is_playing.load(Ordering::Acquire)
     }
 
     pub fn stop(&self) {
+        self.shared.is_playing.store(false, Ordering::Release);
+        self.shared.has_active_track.store(false, Ordering::Release);
         let _ = self.cmd_tx.send(EngineCommand::Stop);
     }
 
     pub fn seek(&self, secs: f64) {
-        let _ = self.cmd_tx.send(EngineCommand::Seek(secs.max(0.0)));
+        let clamped = secs.max(0.0);
+        // Optimistically update anchor right away so UI scrubber doesn't jump back for 1 frame
+        self.shared.set_anchor(clamped);
+        let _ = self.cmd_tx.send(EngineCommand::Seek(clamped));
     }
 
     pub fn set_volume(&self, volume: f32) {
@@ -247,6 +277,13 @@ impl Drop for AudioEngine {
     }
 }
 
+struct RenderState {
+    smooth_gain: f32,
+    play_ramp: f32,
+    last_l: f32,
+    last_r: f32,
+}
+
 fn build_cpal_stream(
     device: &cpal::Device,
     config: StreamConfig,
@@ -259,26 +296,37 @@ fn build_cpal_stream(
         eprintln!("[play-any audio stream error] {err}");
     };
 
+    let init_gain = shared.effective_gain();
     let stream = match format {
         SampleFormat::F32 => {
-            let mut smooth_gain = shared.effective_gain();
+            let mut rstate = RenderState {
+                smooth_gain: init_gain,
+                play_ramp: 0.0,
+                last_l: 0.0,
+                last_r: 0.0,
+            };
             device.build_output_stream(
                 config,
                 move |data: &mut [f32], _| {
-                    fill_output_f32(data, channels, &shared, &on_ended, &mut smooth_gain);
+                    fill_output_f32(data, channels, &shared, &on_ended, &mut rstate);
                 },
                 err_fn,
                 None,
             )?
         }
         SampleFormat::I16 => {
-            let mut smooth_gain = shared.effective_gain();
+            let mut rstate = RenderState {
+                smooth_gain: init_gain,
+                play_ramp: 0.0,
+                last_l: 0.0,
+                last_r: 0.0,
+            };
             let mut scratch = Vec::new();
             device.build_output_stream(
                 config,
                 move |data: &mut [i16], _| {
                     scratch.resize(data.len(), 0.0);
-                    fill_output_f32(&mut scratch, channels, &shared, &on_ended, &mut smooth_gain);
+                    fill_output_f32(&mut scratch, channels, &shared, &on_ended, &mut rstate);
                     for (dst, &s) in data.iter_mut().zip(scratch.iter()) {
                         *dst = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
                     }
@@ -288,13 +336,18 @@ fn build_cpal_stream(
             )?
         }
         SampleFormat::U16 => {
-            let mut smooth_gain = shared.effective_gain();
+            let mut rstate = RenderState {
+                smooth_gain: init_gain,
+                play_ramp: 0.0,
+                last_l: 0.0,
+                last_r: 0.0,
+            };
             let mut scratch = Vec::new();
             device.build_output_stream(
                 config,
                 move |data: &mut [u16], _| {
                     scratch.resize(data.len(), 0.0);
-                    fill_output_f32(&mut scratch, channels, &shared, &on_ended, &mut smooth_gain);
+                    fill_output_f32(&mut scratch, channels, &shared, &on_ended, &mut rstate);
                     for (dst, &s) in data.iter_mut().zip(scratch.iter()) {
                         let norm = (s.clamp(-1.0, 1.0) * 0.5 + 0.5).clamp(0.0, 1.0);
                         *dst = (norm * u16::MAX as f32) as u16;
@@ -315,13 +368,32 @@ fn fill_output_f32(
     device_channels: usize,
     shared: &Arc<SharedAudioBuffer>,
     on_ended: &Arc<dyn Fn() + Send + Sync>,
-    smooth_gain: &mut f32,
+    rstate: &mut RenderState,
 ) {
     let ch = device_channels.max(1);
+    let playing = shared.is_playing.load(Ordering::Acquire);
     let target_gain = shared.effective_gain();
+    // ~8ms ramp at 48kHz (~384 frames) prevents clicks on pause/resume
+    let ramp_step = 1.0 / 384.0;
 
-    if !shared.is_playing.load(Ordering::Acquire) {
+    if !playing && rstate.play_ramp <= 0.0001 {
+        rstate.play_ramp = 0.0;
+        rstate.last_l = 0.0;
+        rstate.last_r = 0.0;
         out.fill(0.0);
+        decay_rms(shared);
+        return;
+    }
+
+    if !playing {
+        // Gentle click-free fade-out on pause without consuming queued frames
+        let frames_requested = out.len() / ch;
+        for frame_idx in 0..frames_requested {
+            rstate.play_ramp = (rstate.play_ramp - ramp_step).max(0.0);
+            let l = rstate.last_l * rstate.play_ramp;
+            let r = rstate.last_r * rstate.play_ramp;
+            write_frame(out, frame_idx, ch, l, r);
+        }
         decay_rms(shared);
         return;
     }
@@ -337,33 +409,25 @@ fn fill_output_f32(
     let mut sum_sq_r = 0.0f32;
 
     for frame_idx in 0..frames_requested {
-        // Gentle per-frame gain smoothing to prevent clicks/pops on volume changes
-        *smooth_gain += (target_gain - *smooth_gain) * 0.012;
-        let g = *smooth_gain;
+        rstate.smooth_gain += (target_gain - rstate.smooth_gain) * 0.012;
+        rstate.play_ramp = (rstate.play_ramp + ramp_step).min(1.0);
+        let g = rstate.smooth_gain * rstate.play_ramp;
 
         if queue.len() >= 2 {
-            let l = queue.pop_front().unwrap_or(0.0) * g;
-            let r = queue.pop_front().unwrap_or(0.0) * g;
+            let raw_l = queue.pop_front().unwrap_or(0.0);
+            let raw_r = queue.pop_front().unwrap_or(0.0);
+            let l = raw_l * g;
+            let r = raw_r * g;
+            rstate.last_l = raw_l * rstate.smooth_gain;
+            rstate.last_r = raw_r * rstate.smooth_gain;
             frames_rendered += 1;
 
             sum_sq_l += l * l;
             sum_sq_r += r * r;
 
-            let base = frame_idx * ch;
-            if ch == 1 {
-                out[base] = (l + r) * 0.5;
-            } else {
-                out[base] = l;
-                out[base + 1] = r;
-                for extra in 2..ch {
-                    out[base + extra] = 0.0;
-                }
-            }
+            write_frame(out, frame_idx, ch, l, r);
         } else {
-            let base = frame_idx * ch;
-            for c in 0..ch {
-                out[base + c] = 0.0;
-            }
+            write_frame(out, frame_idx, ch, 0.0, 0.0);
         }
     }
 
@@ -395,6 +459,20 @@ fn fill_output_f32(
         std::thread::spawn(move || {
             cb();
         });
+    }
+}
+
+#[inline]
+fn write_frame(out: &mut [f32], frame_idx: usize, ch: usize, l: f32, r: f32) {
+    let base = frame_idx * ch;
+    if ch == 1 {
+        out[base] = (l + r) * 0.5;
+    } else {
+        out[base] = l;
+        out[base + 1] = r;
+        for extra in 2..ch {
+            out[base + extra] = 0.0;
+        }
     }
 }
 
@@ -567,10 +645,7 @@ fn open_audio_stream(
 
     let track_id = track.id;
     let duration_secs = match (track.time_base, track.duration) {
-        (Some(tb), Some(dur)) => {
-            let t = tb.calc_duration_saturating(dur);
-            t.as_secs_f64()
-        }
+        (Some(tb), Some(dur)) => tb.calc_duration_saturating(dur).as_secs_f64(),
         _ => 0.0,
     };
 
@@ -619,7 +694,6 @@ fn decoder_loop(
     let max_buffer_samples = (device_rate as usize) * 2 * 3 / 5;
 
     loop {
-        // Drain any pending control commands first so Play/Pause/Seek feel instantaneous
         let mut should_break = false;
         let handle_cmd = |cmd: EngineCommand, active: &mut Option<ActiveStream>| -> bool {
             match cmd {
@@ -629,7 +703,6 @@ fn decoder_loop(
                     known_duration,
                     auto_play,
                 } => {
-                    shared.is_playing.store(false, Ordering::Release);
                     shared.samples.lock().clear();
                     shared.decoder_eof.store(false, Ordering::Release);
                     shared.track_finished_notified.store(false, Ordering::Release);
@@ -647,26 +720,24 @@ fn decoder_loop(
                                 .store((dur * 1000.0) as u64, Ordering::Relaxed);
                             *shared.active_codec.lock() = Some(codec_label);
                             *active = Some(stream);
-                            shared.is_playing.store(auto_play, Ordering::Release);
+                            shared.has_active_track.store(true, Ordering::Release);
+                            if !auto_play {
+                                shared.is_playing.store(false, Ordering::Release);
+                            }
                         }
                         Err(e) => {
                             eprintln!("[play-any decoder] Error al abrir {:?}: {e:#}", path);
                             *active = None;
                             *shared.active_codec.lock() = None;
+                            shared.has_active_track.store(false, Ordering::Release);
+                            shared.is_playing.store(false, Ordering::Release);
                             shared.track_finished_notified.store(true, Ordering::Release);
                         }
                     }
                 }
-                EngineCommand::Play => {
-                    if active.is_some() {
-                        shared.is_playing.store(true, Ordering::Release);
-                    }
-                }
-                EngineCommand::Pause => {
-                    shared.is_playing.store(false, Ordering::Release);
-                }
                 EngineCommand::Stop => {
                     shared.is_playing.store(false, Ordering::Release);
+                    shared.has_active_track.store(false, Ordering::Release);
                     shared.samples.lock().clear();
                     shared.decoder_eof.store(false, Ordering::Release);
                     shared.track_finished_notified.store(true, Ordering::Release);
@@ -703,6 +774,7 @@ fn decoder_loop(
                 }
                 EngineCommand::Shutdown => {
                     shared.is_playing.store(false, Ordering::Release);
+                    shared.has_active_track.store(false, Ordering::Release);
                     *active = None;
                     return true;
                 }
@@ -710,7 +782,6 @@ fn decoder_loop(
             false
         };
 
-        // Block waiting for commands when idle or paused and buffer already full
         let need_more_audio = active.is_some()
             && !shared.decoder_eof.load(Ordering::Acquire)
             && shared.samples.lock().len() < max_buffer_samples;
@@ -734,7 +805,6 @@ fn decoder_loop(
             break;
         }
 
-        // Decode next packet if buffer has room
         let Some(stream) = active.as_mut() else {
             continue;
         };
@@ -777,10 +847,7 @@ fn decoder_loop(
                             q.extend(resampled_chunk.iter().copied());
                         }
                     }
-                    Err(SymphoniaError::DecodeError(_)) => {
-                        // Recoverable packet corruption: skip packet cleanly
-                        continue;
-                    }
+                    Err(SymphoniaError::DecodeError(_)) => continue,
                     Err(SymphoniaError::ResetRequired) => {
                         stream.decoder.reset();
                         stream.resampler.reset();

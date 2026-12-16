@@ -16,32 +16,29 @@
             <div class="brand-icon" id="brand-icon"></div>
             <div class="brand-text">
               <span class="brand-name">Play Any</span>
-              <span class="brand-sub">Opus · FLAC Studio</span>
+              <span class="brand-sub">Opus · FLAC</span>
             </div>
           </div>
-          <span id="da-sync-badge" class="sync-pill" style="display:none;" title="Sincronizado con Download Any">
-            <span class="sync-dot"></span>2x1
-          </span>
         </div>
 
         <nav class="nav-group" id="primary-nav">
-          <button class="nav-item active" data-nav="home">
+          <button class="nav-item active" data-nav="home" title="Inicio">
             <span class="nav-icon" data-icon="home"></span>
-            <span>Inicio</span>
+            <span class="nav-label">Inicio</span>
           </button>
-          <button class="nav-item" data-nav="songs">
+          <button class="nav-item" data-nav="songs" title="Canciones">
             <span class="nav-icon" data-icon="music"></span>
-            <span>Canciones</span>
+            <span class="nav-label">Canciones</span>
             <span class="nav-count" id="nav-count-songs">0</span>
           </button>
-          <button class="nav-item" data-nav="artists">
+          <button class="nav-item" data-nav="artists" title="Artistas">
             <span class="nav-icon" data-icon="artist"></span>
-            <span>Artistas</span>
+            <span class="nav-label">Artistas</span>
             <span class="nav-count" id="nav-count-artists">0</span>
           </button>
-          <button class="nav-item" data-nav="albums">
+          <button class="nav-item" data-nav="albums" title="Álbumes">
             <span class="nav-icon" data-icon="album"></span>
-            <span>Álbumes</span>
+            <span class="nav-label">Álbumes</span>
             <span class="nav-count" id="nav-count-albums">0</span>
           </button>
         </nav>
@@ -50,7 +47,7 @@
 
         <div class="library-section">
           <div class="library-header">
-            <span>Tu biblioteca</span>
+            <span class="nav-label">Tu biblioteca</span>
             <button id="btn-new-playlist" class="icon-btn-sm" title="Crear nueva playlist"></button>
           </div>
 
@@ -58,9 +55,10 @@
         </div>
 
         <div class="sidebar-footer">
-          <button class="nav-item" data-nav="settings" id="nav-settings">
+          <button class="nav-item" data-nav="settings" id="nav-settings" title="Configuración">
             <span class="nav-icon" data-icon="settings"></span>
-            <span>Configuración & 2x1</span>
+            <span class="nav-label">Configuración</span>
+            <span class="update-dot" id="sidebar-update-dot" style="display:none;"></span>
           </button>
         </div>
       </aside>
@@ -93,6 +91,7 @@
           </div>
 
           <div class="topbar-actions">
+            <button id="btn-update-pill" class="update-pill" style="display:none;" title="Nueva versión disponible"></button>
             <button id="btn-add-folder" class="btn-ghost" title="Agregar carpeta de música"></button>
             <button id="btn-rescan" class="round-btn" title="Re-escanear biblioteca"></button>
           </div>

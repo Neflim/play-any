@@ -80,15 +80,19 @@ pub struct LibrarySnapshot {
     pub playlists: Vec<Playlist>,
     pub folders: Vec<String>,
     pub download_any_detected: bool,
+    pub download_any_running: bool,
     pub download_any_output_dir: Option<String>,
     pub download_any_audio_format: Option<String>,
+    pub preferred_download_any_format: Option<String>,
     pub ffmpeg_available: bool,
     pub ffmpeg_path: Option<String>,
     pub media_base_url: String,
+    pub app_version: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlaybackStatus {
+    pub seq: u64,
     pub track_id: Option<String>,
     pub is_playing: bool,
     pub position_secs: f64,
@@ -119,4 +123,25 @@ pub struct VideoProbeInfo {
     pub file_name: String,
     pub duration_secs: f64,
     pub is_gif: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub release_name: String,
+    pub release_notes: String,
+    pub release_url: String,
+    pub asset_name: Option<String>,
+    pub asset_download_url: Option<String>,
+    pub asset_size_bytes: Option<u64>,
+    pub published_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateProgressEvent {
+    pub stage: String,
+    pub percent: f32,
+    pub detail: String,
 }

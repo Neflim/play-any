@@ -1,6 +1,6 @@
 use crate::canvas::{VideoIndex, is_video_extension, remove_cached_canvas};
-use crate::config::{AppConfig, detect_download_any, find_ffmpeg_binary};
-use crate::library::metadata::{is_supported_audio_extension, read_track_metadata};
+use crate::config::{AppConfig, detect_download_any, find_ffmpeg_binary, is_download_any_running};
+use crate::library::metadata::{find_cached_cover, is_supported_audio_extension, read_track_metadata};
 use crate::models::{AlbumSummary, ArtistSummary, LibrarySnapshot, Playlist, Track};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -51,10 +51,61 @@ impl PersistentLibraryState {
     }
 }
 
+/// Persistent incremental track metadata cache keyed by lowercase file path,
+/// skipping Lofty re-parsing on unchanged files for near-instant startups & rescans.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct TrackMetadataCache {
+    version: u32,
+    entries: HashMap<String, Track>,
+}
+
+const CACHE_VERSION: u32 = 2;
+
+impl TrackMetadataCache {
+    fn load() -> Self {
+        let path = AppConfig::metadata_cache_path();
+        match fs::read_to_string(&path) {
+            Ok(content) => {
+                let parsed: Self = serde_json::from_str(&content).unwrap_or_default();
+                if parsed.version == CACHE_VERSION {
+                    parsed
+                } else {
+                    Self {
+                        version: CACHE_VERSION,
+                        entries: HashMap::new(),
+                    }
+                }
+            }
+            Err(_) => Self {
+                version: CACHE_VERSION,
+                entries: HashMap::new(),
+            },
+        }
+    }
+
+    fn save(&self) {
+        let path = AppConfig::metadata_cache_path();
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string(self) {
+            let _ = fs::write(path, json);
+        }
+    }
+}
+
 pub struct LibraryStore {
     pub tracks: Vec<Track>,
     pub state: PersistentLibraryState,
     pub track_index: HashMap<String, usize>,
+    metadata_cache: TrackMetadataCache,
+}
+
+impl Default for LibraryStore {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl LibraryStore {
@@ -63,11 +114,12 @@ impl LibraryStore {
             tracks: Vec::new(),
             state: PersistentLibraryState::load(),
             track_index: HashMap::new(),
+            metadata_cache: TrackMetadataCache::load(),
         }
     }
 
     pub fn rescan(&mut self, config: &AppConfig) {
-        let mut discovered_audio: Vec<PathBuf> = Vec::new();
+        let mut discovered_audio: Vec<(PathBuf, String, u64, u64)> = Vec::new();
         let mut video_index = VideoIndex::default();
         let mut seen_paths: HashSet<String> = HashSet::new();
 
@@ -96,8 +148,17 @@ impl LibraryStore {
 
                 if is_supported_audio_extension(&ext) {
                     let key = path.to_string_lossy().to_lowercase();
-                    if seen_paths.insert(key) {
-                        discovered_audio.push(path);
+                    if seen_paths.insert(key.clone())
+                        && let Ok(meta) = fs::metadata(&path)
+                        && meta.len() >= 512
+                    {
+                        let mtime = meta
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0);
+                        discovered_audio.push((path, key, meta.len(), mtime));
                     }
                 } else if is_video_extension(&ext) {
                     video_index.insert(path);
@@ -105,10 +166,37 @@ impl LibraryStore {
             }
         }
 
-        let mut tracks: Vec<Track> = discovered_audio
-            .iter()
-            .filter_map(|p| read_track_metadata(p))
-            .collect();
+        let mut cache_dirty = false;
+        let mut next_cache_entries: HashMap<String, Track> =
+            HashMap::with_capacity(discovered_audio.len());
+        let mut tracks: Vec<Track> = Vec::with_capacity(discovered_audio.len());
+
+        for (path, key, size_bytes, mtime) in discovered_audio {
+            let base_track = if let Some(cached) = self.metadata_cache.entries.get(&key)
+                && cached.file_size_bytes == size_bytes
+                && cached.modified_unix == mtime
+                && (!cached.has_cover || find_cached_cover(&cached.id).is_some())
+            {
+                Some(cached.clone())
+            } else {
+                cache_dirty = true;
+                read_track_metadata(&path)
+            };
+
+            if let Some(base) = base_track {
+                next_cache_entries.insert(key, base.clone());
+                tracks.push(base);
+            }
+        }
+
+        if next_cache_entries.len() != self.metadata_cache.entries.len() {
+            cache_dirty = true;
+        }
+        if cache_dirty {
+            self.metadata_cache.version = CACHE_VERSION;
+            self.metadata_cache.entries = next_cache_entries;
+            self.metadata_cache.save();
+        }
 
         for track in &mut tracks {
             // Apply metadata overrides if any
@@ -157,10 +245,14 @@ impl LibraryStore {
                     track.canvas_url = Some(format!("/canvas/{}?v={v}", track.id));
                     track.canvas_is_auto = true;
                 }
+            } else {
+                track.canvas_path = None;
+                track.canvas_url = None;
+                track.canvas_is_auto = false;
             }
         }
 
-        // Default order: newest downloaded first (feels alive right after downloading from Download Any!)
+        // Default order: newest downloaded first
         tracks.sort_by(|a, b| {
             b.modified_unix
                 .cmp(&a.modified_unix)
@@ -341,48 +433,61 @@ impl LibraryStore {
     }
 
     pub fn snapshot(&self, config: &AppConfig, media_base_url: &str) -> LibrarySnapshot {
-        let mut artist_map: BTreeMap<String, (usize, BTreeSet<String>, Option<String>, BTreeSet<String>)> =
-            BTreeMap::new();
-        let mut album_map: BTreeMap<(String, String), (Option<u32>, usize, f64, Option<String>, bool, BTreeSet<String>)> =
-            BTreeMap::new();
+        #[derive(Default)]
+        struct ArtistAcc {
+            track_count: usize,
+            albums: BTreeSet<String>,
+            cover_url: Option<String>,
+            formats: BTreeSet<String>,
+        }
+        #[derive(Default)]
+        struct AlbumAcc {
+            year: Option<u32>,
+            track_count: usize,
+            total_duration_secs: f64,
+            cover_url: Option<String>,
+            has_lossless: bool,
+            formats: BTreeSet<String>,
+        }
+
+        let mut artist_map: BTreeMap<String, ArtistAcc> = BTreeMap::new();
+        let mut album_map: BTreeMap<(String, String), AlbumAcc> = BTreeMap::new();
 
         for t in &self.tracks {
-            let a_entry = artist_map.entry(t.artist.clone()).or_insert_with(|| {
-                (0, BTreeSet::new(), None, BTreeSet::new())
-            });
-            a_entry.0 += 1;
-            a_entry.1.insert(t.album.clone());
-            if a_entry.2.is_none() && t.cover_url.is_some() {
-                a_entry.2 = t.cover_url.clone();
+            let a_entry = artist_map.entry(t.artist.clone()).or_default();
+            a_entry.track_count += 1;
+            a_entry.albums.insert(t.album.clone());
+            if a_entry.cover_url.is_none() && t.cover_url.is_some() {
+                a_entry.cover_url = t.cover_url.clone();
             }
-            a_entry.3.insert(t.codec.clone());
+            a_entry.formats.insert(t.codec.clone());
 
             let album_artist = t.album_artist.clone().unwrap_or_else(|| t.artist.clone());
             let al_entry = album_map
                 .entry((t.album.clone(), album_artist))
-                .or_insert_with(|| (t.year, 0, 0.0, None, false, BTreeSet::new()));
-            if al_entry.0.is_none() {
-                al_entry.0 = t.year;
+                .or_default();
+            if al_entry.year.is_none() {
+                al_entry.year = t.year;
             }
-            al_entry.1 += 1;
-            al_entry.2 += t.duration_secs;
-            if al_entry.3.is_none() && t.cover_url.is_some() {
-                al_entry.3 = t.cover_url.clone();
+            al_entry.track_count += 1;
+            al_entry.total_duration_secs += t.duration_secs;
+            if al_entry.cover_url.is_none() && t.cover_url.is_some() {
+                al_entry.cover_url = t.cover_url.clone();
             }
             if t.is_lossless {
-                al_entry.4 = true;
+                al_entry.has_lossless = true;
             }
-            al_entry.5.insert(t.codec.clone());
+            al_entry.formats.insert(t.codec.clone());
         }
 
         let mut artists: Vec<ArtistSummary> = artist_map
             .into_iter()
-            .map(|(name, (track_count, albums, cover_url, formats))| ArtistSummary {
+            .map(|(name, acc)| ArtistSummary {
                 name,
-                track_count,
-                album_count: albums.len(),
-                cover_url,
-                formats: formats.into_iter().collect(),
+                track_count: acc.track_count,
+                album_count: acc.albums.len(),
+                cover_url: acc.cover_url,
+                formats: acc.formats.into_iter().collect(),
             })
             .collect();
         artists.sort_by(|a, b| {
@@ -393,20 +498,16 @@ impl LibraryStore {
 
         let mut albums: Vec<AlbumSummary> = album_map
             .into_iter()
-            .map(
-                |((name, artist), (year, track_count, total_duration_secs, cover_url, has_lossless, formats))| {
-                    AlbumSummary {
-                        name,
-                        artist,
-                        year,
-                        track_count,
-                        total_duration_secs,
-                        cover_url,
-                        has_lossless,
-                        formats: formats.into_iter().collect(),
-                    }
-                },
-            )
+            .map(|((name, artist), acc)| AlbumSummary {
+                name,
+                artist,
+                year: acc.year,
+                track_count: acc.track_count,
+                total_duration_secs: acc.total_duration_secs,
+                cover_url: acc.cover_url,
+                has_lossless: acc.has_lossless,
+                formats: acc.formats.into_iter().collect(),
+            })
             .collect();
         albums.sort_by(|a, b| {
             b.track_count
@@ -424,11 +525,14 @@ impl LibraryStore {
             playlists: self.state.playlists.clone(),
             folders: config.folders.clone(),
             download_any_detected: da.detected,
+            download_any_running: da.detected && is_download_any_running(),
             download_any_output_dir: da.output_dir,
             download_any_audio_format: da.audio_format,
+            preferred_download_any_format: config.preferred_download_any_format.clone(),
             ffmpeg_available: ffmpeg.is_some(),
             ffmpeg_path: ffmpeg.map(|p| p.to_string_lossy().to_string()),
             media_base_url: media_base_url.to_string(),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
         }
     }
 }

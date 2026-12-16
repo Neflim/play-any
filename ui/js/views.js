@@ -148,12 +148,14 @@ function renderHomeView() {
     `;
   }
 
-  // Smart 2x1 tip banner when Download Any is detected on MP3
+  // Smart recommendation banner when Download Any is still on MP3 and user hasn't picked Opus/Flac yet
+  const activeDaFmt =
+    state.library.preferred_download_any_format || state.library.download_any_audio_format;
   const showOpusBanner =
     state.library.download_any_detected &&
-    state.library.download_any_audio_format &&
-    state.library.download_any_audio_format !== "Opus" &&
-    state.library.download_any_audio_format !== "Flac";
+    activeDaFmt &&
+    activeDaFmt !== "Opus" &&
+    activeDaFmt !== "Flac";
 
   const likedTracks = allTracks.filter((t) => t.liked);
   const opusCount = allTracks.filter((t) => t.codec === "OPUS").length;
@@ -205,10 +207,10 @@ function renderHomeView() {
         <div class="da-banner-text">
           <div class="da-banner-title">
             <span style="color:var(--accent);">${Icons.sparkles.replace("<svg ", '<svg style="width:16px;height:16px;" ')}</span>
-            Combo 2x1 con Download Any detectado
+            Mejorá la calidad desde Download Any
           </div>
           <div class="da-banner-desc">
-            Tu Download Any está descargando audio en <b>${escapeHtml(state.library.download_any_audio_format)}</b>. Cambialo a <b>Opus</b> en un clic para bajar música de YouTube sin recodificar y con calidad nativa.
+            Tu Download Any está configurado en <b>${escapeHtml(activeDaFmt)}</b>. Cambialo a <b>Opus</b> en un clic para descargar audio de YouTube sin recodificar y con mayor fidelidad.
           </div>
         </div>
         <button class="btn-primary" id="banner-switch-opus" style="flex-shrink:0;">Cambiar a Opus</button>
@@ -431,35 +433,176 @@ function renderAlbumsView() {
   `;
 }
 
-// ======================= SETTINGS & DOWNLOAD ANY 2x1 VIEW =======================
+// ======================= SETTINGS VIEW =======================
+const UI_THEMES = [
+  {
+    id: "spotify",
+    name: "Spotify Dark",
+    desc: "Paneles flotantes oscuros y acento verde clásico",
+    bg: "#121214",
+    accent: "#1ed760",
+    bar: "#242428",
+  },
+  {
+    id: "apple-glass",
+    name: "Apple Glass",
+    desc: "Cristal translúcido suave con acento rojo coral",
+    bg: "linear-gradient(135deg,#181b28,#10121c)",
+    accent: "#fa2d48",
+    bar: "rgba(255,255,255,0.16)",
+  },
+  {
+    id: "tidal-hifi",
+    name: "Tidal Hi-Fi",
+    desc: "Negro puro OLED con detalles cian audiófilos",
+    bg: "#000000",
+    accent: "#00e5ff",
+    bar: "#151922",
+  },
+  {
+    id: "canvas-focus",
+    name: "Enfoque Canvas",
+    desc: "Barra izquierda compacta y Canvas ancho protagonista",
+    bg: "#0e1114",
+    accent: "#1ed760",
+    bar: "#1e2724",
+  },
+];
+
 function renderSettingsView() {
   const lib = state.library;
   const cfg = state.config;
-  const daFmt = lib.download_any_audio_format || "No detectado";
+  const effectiveFmt = lib.preferred_download_any_format || lib.download_any_audio_format || "No detectado";
+  const diskFmt = lib.download_any_audio_format;
+  const upd = state.updateInfo;
+  const prog = state.updateProgress;
 
   return `
     <div class="greeting-row">
       <div>
-        <h1 class="greeting-title">Configuración y Combo 2x1</h1>
-        <p class="greeting-sub">Integración directa con Download Any, carpetas de música y motor de Canvas</p>
+        <h1 class="greeting-title">Configuración</h1>
+        <p class="greeting-sub">Apariencia, actualizaciones automáticas, carpetas de música e integración con Download Any</p>
       </div>
     </div>
 
     <div class="settings-grid">
+      <!-- ACTUALIZACIONES -->
+      <div class="settings-card">
+        <h3>${Icons.download} Actualizaciones de Play Any</h3>
+        <div class="spec-grid">
+          <div class="spec-item">
+            <div class="spec-label">Versión instalada</div>
+            <div class="spec-val">v${escapeHtml(lib.app_version || "0.2.0")}</div>
+          </div>
+          <div class="spec-item">
+            <div class="spec-label">Estado</div>
+            <div class="spec-val" style="color:${upd?.update_available ? "var(--accent)" : "var(--text-primary)"};">
+              ${
+                state.updateChecking
+                  ? "Buscando..."
+                  : upd
+                    ? upd.update_available
+                      ? `Nueva: v${escapeHtml(upd.latest_version)}`
+                      : "Actualizada"
+                    : "Sin comprobar"
+              }
+            </div>
+          </div>
+        </div>
+
+        ${
+          upd?.update_available
+            ? `
+          <div class="notice-box ok">
+            <b>¡Disponible Play Any v${escapeHtml(upd.latest_version)}!</b> Podés actualizar automáticamente en un clic sin entrar a GitHub.
+          </div>
+          ${upd.release_notes ? `<div class="release-notes-box">${escapeHtml(upd.release_notes)}</div>` : ""}
+        `
+            : upd
+              ? `<p class="settings-desc">${escapeHtml(upd.release_notes || "Ya estás usando la última versión publicada en GitHub.")}</p>`
+              : `<p class="settings-desc">Play Any consulta los releases oficiales en GitHub (<code>Neflim/play-any</code>) y puede descargarse y reemplazarse solo.</p>`
+        }
+
+        ${
+          state.updateInstalling && prog
+            ? `
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            <div style="font-size:12px;color:var(--text-secondary);">${escapeHtml(prog.detail)}</div>
+            <div class="update-progress-bar">
+              <div class="update-progress-fill" style="width:${Math.min(100, Math.max(5, prog.percent))}%;"></div>
+            </div>
+          </div>
+        `
+            : ""
+        }
+
+        <div style="display:flex;gap:10px;flex-wrap:wrap;">
+          <button class="btn-secondary" id="settings-check-updates" ${state.updateChecking || state.updateInstalling ? "disabled" : ""}>
+            ${Icons.refresh}
+            <span>${state.updateChecking ? "Comprobando..." : "Buscar actualizaciones"}</span>
+          </button>
+          ${
+            upd?.update_available && upd.asset_download_url
+              ? `
+            <button class="btn-primary" id="settings-install-update" ${state.updateInstalling ? "disabled" : ""}>
+              ${Icons.download}
+              <span>${state.updateInstalling ? "Instalando..." : `Actualizar a v${escapeHtml(upd.latest_version)}`}</span>
+            </button>
+          `
+              : upd?.update_available
+                ? `<button class="btn-primary" id="settings-open-release">Abrir release en GitHub</button>`
+                : ""
+          }
+        </div>
+
+        <div class="toggle-row">
+          <div>
+            <div style="font-size:13px;font-weight:700;">Buscar actualizaciones al iniciar</div>
+            <div style="font-size:12px;color:var(--text-secondary);">Te avisa con un botón arriba apenas salga una versión nueva.</div>
+          </div>
+          <button id="toggle-auto-updates" class="switch ${cfg.auto_check_updates ? "on" : ""}" role="switch"></button>
+        </div>
+      </div>
+
+      <!-- ESTILOS DE INTERFAZ -->
+      <div class="settings-card">
+        <h3>${Icons.palette} Estilo de interfaz</h3>
+        <p class="settings-desc">
+          Probá distintos formatos visuales y distribuciones en tiempo real para elegir cómo querés que se vea Play Any.
+        </p>
+
+        <div class="theme-grid">
+          ${UI_THEMES.map(
+            (th) => `
+            <button class="theme-card ${cfg.ui_theme === th.id ? "active" : ""}" data-select-theme="${th.id}">
+              <div class="theme-preview" style="background:${th.bg};">
+                <span class="theme-swatch-dot" style="background:${th.accent};"></span>
+                <span style="flex:1;height:10px;border-radius:4px;background:${th.bar};"></span>
+                <span style="width:22px;height:22px;border-radius:5px;background:${th.bar};border:1px solid ${th.accent}55;"></span>
+              </div>
+              <div class="theme-name">${th.name}</div>
+              <div class="theme-desc">${th.desc}</div>
+            </button>
+          `
+          ).join("")}
+        </div>
+      </div>
+
+      <!-- INTEGRACION DOWNLOAD ANY -->
       <div class="settings-card">
         <h3>${Icons.link} Integración con Download Any</h3>
         <p class="settings-desc">
           ${
             lib.download_any_detected
-              ? `<b>Download Any detectado correctamente.</b> Play Any escucha automáticamente su carpeta de descargas para que cada canción aparezca al instante.`
+              ? `<b>Download Any detectado.</b> Play Any vigila su carpeta de descargas en tiempo real y mantiene tu formato preferido sincronizado.`
               : `No se detectó la configuración de Download Any todavía. En cuanto la abras una vez, Play Any la vinculará automáticamente.`
           }
         </p>
 
         <div class="spec-grid">
           <div class="spec-item">
-            <div class="spec-label">Formato actual</div>
-            <div class="spec-val">${escapeHtml(daFmt)}</div>
+            <div class="spec-label">Formato preferido</div>
+            <div class="spec-val">${escapeHtml(effectiveFmt)}</div>
           </div>
           <div class="spec-item">
             <div class="spec-label">FFmpeg Canvas</div>
@@ -473,12 +616,12 @@ function renderSettingsView() {
           lib.download_any_detected
             ? `
           <div style="display:flex;flex-direction:column;gap:8px;">
-            <div class="field-label">Cambiar formato de audio en Download Any:</div>
+            <div class="field-label">Formato de descarga de audio para Download Any:</div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               ${["Opus", "Flac", "M4a", "Mp3"]
                 .map(
                   (fmt) => `
-                <button class="pill ${daFmt === fmt ? "active pill-opus" : ""}" data-set-da-fmt="${fmt}">
+                <button class="pill ${effectiveFmt === fmt ? "active pill-opus" : ""}" data-set-da-fmt="${fmt}">
                   ${fmt === "Opus" ? "Opus (Recomendado YT)" : fmt === "Flac" ? "FLAC (Lossless)" : fmt}
                 </button>
               `
@@ -486,6 +629,17 @@ function renderSettingsView() {
                 .join("")}
             </div>
           </div>
+          ${
+            lib.download_any_running
+              ? `<div class="notice-box">
+                  <b>Download Any está abierto ahora:</b> como esa app solo lee su configuración al abrirse, cerrala y volvela a abrir después de cambiar el formato para que tome <b>${escapeHtml(effectiveFmt)}</b> y no lo sobreescriba al cerrarse.
+                </div>`
+              : diskFmt && lib.preferred_download_any_format && diskFmt !== lib.preferred_download_any_format
+                ? `<div class="notice-box">
+                    El archivo de Download Any estaba en <b>${escapeHtml(diskFmt)}</b>; tocá de nuevo tu formato para resincronizarlo.
+                  </div>`
+                : ""
+          }
         `
             : ""
         }
@@ -507,6 +661,7 @@ function renderSettingsView() {
         </div>
       </div>
 
+      <!-- CARPETAS DE BIBLIOTECA -->
       <div class="settings-card">
         <h3>${Icons.folder} Carpetas de tu biblioteca</h3>
         <p class="settings-desc">
@@ -532,7 +687,7 @@ function renderSettingsView() {
           }
         </div>
 
-        <div style="display:flex;gap:10px;margin-top:4px;">
+        <div style="display:flex;gap:10px;margin-top:4px;flex-wrap:wrap;">
           <button class="btn-primary" id="settings-add-folder">${Icons.plus}<span>Agregar carpeta</span></button>
           <button class="btn-secondary" id="settings-rescan">${Icons.refresh}<span>Re-escanear ahora</span></button>
         </div>
@@ -765,5 +920,22 @@ function bindMainViewEvents(container, callbacks) {
   });
   container.querySelector("#toggle-sync-da")?.addEventListener("click", () => {
     callbacks.updatePreferences({ sync_download_any_folder: !state.config.sync_download_any_folder });
+  });
+  container.querySelector("#toggle-auto-updates")?.addEventListener("click", () => {
+    callbacks.updatePreferences({ auto_check_updates: !state.config.auto_check_updates });
+  });
+  container.querySelectorAll("[data-select-theme]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      callbacks.selectTheme(btn.dataset.selectTheme);
+    });
+  });
+  container.querySelector("#settings-check-updates")?.addEventListener("click", () => {
+    callbacks.checkUpdates(false);
+  });
+  container.querySelector("#settings-install-update")?.addEventListener("click", () => {
+    callbacks.installUpdate();
+  });
+  container.querySelector("#settings-open-release")?.addEventListener("click", () => {
+    if (state.updateInfo?.release_url) callbacks.openExternalUrl(state.updateInfo.release_url);
   });
 }

@@ -14,7 +14,7 @@ use std::time::UNIX_EPOCH;
 pub fn is_supported_audio_extension(ext: &str) -> bool {
     matches!(
         ext,
-        "opus" | "flac" | "m4a" | "mp3" | "wav" | "ogg" | "oga" | "aac" | "aiff" | "aif"
+        "opus" | "flac" | "m4a" | "mp3" | "wav" | "ogg" | "oga" | "aac"
     )
 }
 

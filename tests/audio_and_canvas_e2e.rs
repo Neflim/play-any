@@ -2,6 +2,7 @@ use play_any_lib::canvas::{VideoIndex, extract_youtube_id, probe_video, trim_can
 use play_any_lib::config::find_ffmpeg_binary;
 use play_any_lib::library::metadata::read_track_metadata;
 use play_any_lib::models::CanvasTrimRequest;
+use play_any_lib::updater::{is_newer_version, parse_semver};
 use std::fs::{self, File};
 use std::path::Path;
 use std::process::Command;
@@ -58,6 +59,17 @@ fn decode_entire_file_frames(path: &Path) -> usize {
         total_frames += decoded.frames();
     }
     total_frames
+}
+
+#[test]
+fn verifies_updater_semver_comparison() {
+    assert_eq!(parse_semver("v0.2.0"), Some((0, 2, 0)));
+    assert_eq!(parse_semver("1.4.2-beta.1"), Some((1, 4, 2)));
+    assert!(is_newer_version("0.2.0", "0.2.1"));
+    assert!(is_newer_version("0.2.0", "v0.3.0"));
+    assert!(is_newer_version("0.9.9", "1.0.0"));
+    assert!(!is_newer_version("0.2.0", "0.2.0"));
+    assert!(!is_newer_version("0.3.0", "0.2.9"));
 }
 
 #[test]

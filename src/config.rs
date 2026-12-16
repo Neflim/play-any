@@ -2,6 +2,7 @@ use crate::models::RepeatMode;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use walkdir::WalkDir;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -18,6 +19,10 @@ pub struct AppConfig {
     pub folders: Vec<String>,
     pub sync_download_any_folder: bool,
     pub auto_match_canvas_by_id: bool,
+    pub preferred_download_any_format: Option<String>,
+    /// UI visual preset: "spotify" | "apple-glass" | "tidal-hifi" | "canvas-focus"
+    pub ui_theme: String,
+    pub auto_check_updates: bool,
     pub volume: f32,
     pub muted: bool,
     pub shuffle: bool,
@@ -48,7 +53,10 @@ impl Default for AppConfig {
             folders,
             sync_download_any_folder: true,
             auto_match_canvas_by_id: true,
-            volume: 0.85,
+            preferred_download_any_format: None,
+            ui_theme: "spotify".to_string(),
+            auto_check_updates: true,
+            volume: 0.72,
             muted: false,
             shuffle: false,
             repeat_mode: RepeatMode::Off,
@@ -62,7 +70,10 @@ pub fn push_unique_dir(list: &mut Vec<String>, dir: &str) {
     if trimmed.is_empty() {
         return;
     }
-    let norm = trimmed.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    let norm = trimmed
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase();
     let exists = list.iter().any(|existing| {
         existing
             .replace('/', "\\")
@@ -101,17 +112,38 @@ impl AppConfig {
         Self::data_dir().join("library_state.json")
     }
 
+    pub fn metadata_cache_path() -> PathBuf {
+        Self::data_dir().join("metadata_cache.json")
+    }
+
     pub fn load() -> Self {
         let path = Self::config_path();
         let mut cfg = match fs::read_to_string(&path) {
             Ok(content) => serde_json::from_str::<Self>(&content).unwrap_or_default(),
             Err(_) => Self::default(),
         };
-        if cfg.sync_download_any_folder {
-            let da = detect_download_any();
-            if let Some(dir) = da.output_dir {
-                push_unique_dir(&mut cfg.folders, &dir);
-            }
+
+        let da = detect_download_any();
+        if cfg.sync_download_any_folder
+            && let Some(ref dir) = da.output_dir
+        {
+            push_unique_dir(&mut cfg.folders, dir);
+        }
+
+        // If the user explicitly chose a preferred Download Any audio format inside Play Any,
+        // automatically re-sync Download Any's config.json on startup when Download Any drifted.
+        if let Some(ref pref) = cfg.preferred_download_any_format
+            && da.detected
+            && da.audio_format.as_deref() != Some(pref.as_str())
+        {
+            let _ = set_download_any_audio_format(pref);
+        }
+
+        if !matches!(
+            cfg.ui_theme.as_str(),
+            "spotify" | "apple-glass" | "tidal-hifi" | "canvas-focus"
+        ) {
+            cfg.ui_theme = "spotify".to_string();
         }
         cfg.volume = cfg.volume.clamp(0.0, 1.0);
         cfg
@@ -128,7 +160,27 @@ impl AppConfig {
     }
 }
 
-/// Detects the installed `download-any` desktop config so Play Any can work seamlessly as a 2x1 companion.
+/// Checks if `download_any.exe` is currently running so we can warn the user that
+/// Download Any reloads `config.json` only when restarted.
+pub fn is_download_any_running() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let out = Command::new("tasklist")
+            .args(["/FI", "IMAGENAME eq download_any.exe", "/NH"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .output();
+        if let Ok(o) = out {
+            let text = String::from_utf8_lossy(&o.stdout);
+            return text.to_ascii_lowercase().contains("download_any.exe");
+        }
+    }
+    false
+}
+
+/// Detects the installed `download-any` desktop config so Play Any stays synced with it.
 pub fn detect_download_any() -> DownloadAnyInfo {
     let Some(cfg_root) = dirs::config_dir() else {
         return DownloadAnyInfo {
@@ -174,7 +226,7 @@ pub fn detect_download_any() -> DownloadAnyInfo {
     }
 }
 
-/// Optionally updates `download-any`'s preferred audio format (e.g. switching from Mp3 to Opus for lossless-from-YouTube quality).
+/// Updates `download-any`'s `config.json` with the requested audio format (e.g. `Opus` or `Flac`).
 pub fn set_download_any_audio_format(format_variant: &str) -> anyhow::Result<()> {
     let info = detect_download_any();
     let path = info
@@ -196,11 +248,9 @@ pub fn set_download_any_audio_format(format_variant: &str) -> anyhow::Result<()>
 pub fn find_ffmpeg_binary() -> Option<PathBuf> {
     let exe_name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
 
-    // 1. Prefer Download Any's bundled runtime (zero extra install for the user!)
     if let Some(local_data) = dirs::data_local_dir() {
         let runtime_dir = local_data.join("download-any").join("runtime");
         if runtime_dir.is_dir() {
-            // Collect matching ffmpeg binaries and pick the newest modified one
             let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = WalkDir::new(&runtime_dir)
                 .max_depth(4)
                 .into_iter()
@@ -220,14 +270,13 @@ pub fn find_ffmpeg_binary() -> Option<PathBuf> {
                     (mtime, e.into_path())
                 })
                 .collect();
-            candidates.sort_by(|a, b| b.0.cmp(&a.0));
+            candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
             if let Some((_, path)) = candidates.into_iter().next() {
                 return Some(path);
             }
         }
     }
 
-    // 2. Fallback to PATH
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
             let candidate = dir.join(exe_name);
@@ -241,7 +290,11 @@ pub fn find_ffmpeg_binary() -> Option<PathBuf> {
 }
 
 pub fn find_ffprobe_binary(ffmpeg_path: &Path) -> Option<PathBuf> {
-    let exe_name = if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" };
+    let exe_name = if cfg!(windows) {
+        "ffprobe.exe"
+    } else {
+        "ffprobe"
+    };
     if let Some(parent) = ffmpeg_path.parent() {
         let sibling = parent.join(exe_name);
         if sibling.is_file() {

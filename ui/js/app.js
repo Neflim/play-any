@@ -82,15 +82,38 @@ function mountStaticIcons() {
   });
 }
 
+function applyTheme(themeName) {
+  const valid = ["spotify", "apple-glass", "tidal-hifi", "canvas-focus"].includes(themeName)
+    ? themeName
+    : "spotify";
+  document.documentElement.setAttribute("data-theme", valid);
+}
+
+function updateTopbarUpdateIndicators() {
+  const upd = state.updateInfo;
+  const hasUpdate = Boolean(upd && upd.update_available);
+  const pill = document.getElementById("btn-update-pill");
+  const dot = document.getElementById("sidebar-update-dot");
+  if (pill) {
+    if (hasUpdate) {
+      pill.style.display = "inline-flex";
+      pill.innerHTML = `${Icons.download}<span>Actualizar v${escapeHtml(upd.latest_version)}</span>`;
+    } else {
+      pill.style.display = "none";
+    }
+  }
+  if (dot) {
+    dot.style.display = hasUpdate ? "block" : "none";
+  }
+}
+
 // ======================= Sidebar & Navigation Rendering =======================
 function renderSidebar() {
   const lib = state.library;
   document.getElementById("nav-count-songs").textContent = String(lib.tracks.length);
   document.getElementById("nav-count-artists").textContent = String(lib.artists.length);
   document.getElementById("nav-count-albums").textContent = String(lib.albums.length);
-
-  const daBadge = document.getElementById("da-sync-badge");
-  daBadge.style.display = lib.download_any_detected ? "inline-flex" : "none";
+  updateTopbarUpdateIndicators();
 
   // Active states for primary nav
   document.querySelectorAll("[data-nav]").forEach((btn) => {
@@ -483,11 +506,74 @@ const callbacks = {
     try {
       const snap = await invoke("set_download_any_format", { formatVariant });
       setLibrary(snap);
+      state.config.preferred_download_any_format = formatVariant;
       renderAll();
-      toast(`Download Any ahora descargará audio en ${formatVariant}`);
+      if (snap.download_any_running) {
+        toast(`Guardado en ${formatVariant} — reiniciá Download Any para aplicarlo`);
+      } else {
+        toast(`Download Any configurado en ${formatVariant}`);
+      }
     } catch (e) {
       toast(`No se pudo actualizar Download Any: ${e}`, "err");
     }
+  },
+
+  async selectTheme(themeName) {
+    applyTheme(themeName);
+    await callbacks.updatePreferences({ ui_theme: themeName });
+  },
+
+  async checkUpdates(silent = false) {
+    if (state.updateChecking) return;
+    state.updateChecking = true;
+    if (state.view.type === "settings") {
+      renderMainView(document.getElementById("main-scroll"), callbacks);
+    }
+    try {
+      const res = await invoke("check_for_updates");
+      state.updateInfo = res;
+      updateTopbarUpdateIndicators();
+      if (res.update_available) {
+        toast(`¡Nueva versión disponible: Play Any v${res.latest_version}!`);
+      } else if (!silent) {
+        toast(`Ya tenés la última versión (v${res.current_version})`);
+      }
+    } catch (e) {
+      if (!silent) toast(`No se pudo buscar actualizaciones: ${e}`, "err");
+    } finally {
+      state.updateChecking = false;
+      if (state.view.type === "settings") {
+        renderMainView(document.getElementById("main-scroll"), callbacks);
+      }
+    }
+  },
+
+  async installUpdate() {
+    const url = state.updateInfo?.asset_download_url;
+    if (!url || state.updateInstalling) return;
+    state.updateInstalling = true;
+    state.updateProgress = {
+      stage: "downloading",
+      percent: 10,
+      detail: "Iniciando descarga desde GitHub...",
+    };
+    if (state.view.type === "settings") {
+      renderMainView(document.getElementById("main-scroll"), callbacks);
+    }
+    try {
+      await invoke("install_update", { downloadUrl: url });
+    } catch (e) {
+      state.updateInstalling = false;
+      state.updateProgress = null;
+      toast(`Error al actualizar: ${e}`, "err");
+      if (state.view.type === "settings") {
+        renderMainView(document.getElementById("main-scroll"), callbacks);
+      }
+    }
+  },
+
+  openExternalUrl(url) {
+    invoke("open_external_url", { url }).catch(() => {});
   },
 
   async updatePreferences(partial) {
@@ -496,6 +582,8 @@ const callbacks = {
       autoMatchCanvasById: partial.auto_match_canvas_by_id ?? null,
       syncDownloadAnyFolder: partial.sync_download_any_folder ?? null,
       showCanvasPanel: partial.show_canvas_panel ?? null,
+      uiTheme: partial.ui_theme ?? null,
+      autoCheckUpdates: partial.auto_check_updates ?? null,
     });
     setLibrary(snap);
     invalidateCanvasCache();
@@ -519,6 +607,15 @@ const callbacks = {
 let lastTrackIdForAmbient = null;
 
 function applyPlaybackUpdate(status) {
+  if (!status) return;
+  // Ignore out-of-order stale ticks so Pause/Play clicks never flicker or get overwritten!
+  if (typeof status.seq === "number" && status.seq < state.lastPlaybackSeq) {
+    return;
+  }
+  if (typeof status.seq === "number") {
+    state.lastPlaybackSeq = status.seq;
+  }
+
   const prevTrackId = state.playback.track_id;
   const prevPlaying = state.playback.is_playing;
   state.playback = status;
@@ -602,6 +699,9 @@ function bindShellEvents() {
   });
 
   // Topbar actions
+  document.getElementById("btn-update-pill").addEventListener("click", () => {
+    callbacks.navigateTo("settings");
+  });
   document.getElementById("btn-add-folder").addEventListener("click", () => callbacks.addFolder());
   document.getElementById("btn-rescan").addEventListener("click", () => callbacks.rescanLibrary());
   document.getElementById("btn-new-playlist").addEventListener("click", () => openPlaylistModal(null));
@@ -638,7 +738,10 @@ function bindShellEvents() {
   });
 
   // Player transport controls
-  document.getElementById("btn-play").addEventListener("click", () => callbacks.togglePlayPause());
+  document.getElementById("btn-play").addEventListener("click", (e) => {
+    e.currentTarget.blur();
+    callbacks.togglePlayPause();
+  });
   document.getElementById("btn-next").addEventListener("click", () => callbacks.nextTrack());
   document.getElementById("btn-prev").addEventListener("click", () => callbacks.prevTrack());
   document.getElementById("btn-shuffle").addEventListener("click", async () => {
@@ -800,6 +903,13 @@ async function bindTauriEvents() {
     renderAll(true);
   });
 
+  await tauriEvent.listen("update-progress", (ev) => {
+    state.updateProgress = ev.payload;
+    if (state.view.type === "settings") {
+      renderMainView(document.getElementById("main-scroll"), callbacks);
+    }
+  });
+
   const dropOverlay = document.getElementById("drop-overlay");
   const dropSub = document.getElementById("drop-overlay-sub");
 
@@ -856,10 +966,16 @@ async function boot() {
     setLibrary(lib);
     state.config = cfg;
     state.playback = pb;
+    state.lastPlaybackSeq = pb.seq || 0;
     state.rightDrawerMode = cfg.show_canvas_panel ? "canvas" : "hidden";
+    applyTheme(cfg.ui_theme);
 
     await bindTauriEvents();
     renderAll(true);
+
+    if (cfg.auto_check_updates) {
+      setTimeout(() => callbacks.checkUpdates(true), 3000);
+    }
   } catch (e) {
     console.error("Error inicializando Play Any:", e);
     toast(`Error inicializando: ${e}`, "err");

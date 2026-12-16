@@ -69,8 +69,126 @@ button {
 }
 
 svg {
+  width: 1em;
+  height: 1em;
   display: block;
   flex-shrink: 0;
+}
+
+/* ============== UI Theme Presets ============== */
+:root[data-theme="apple-glass"] {
+  --bg-root: #0a0b10;
+  --bg-panel: rgba(26, 28, 38, 0.72);
+  --bg-elevated: rgba(38, 41, 56, 0.62);
+  --bg-hover: rgba(255, 255, 255, 0.11);
+  --border-subtle: rgba(255, 255, 255, 0.11);
+  --border-strong: rgba(255, 255, 255, 0.19);
+  --accent: #fa2d48;
+  --accent-hover: #ff4760;
+  --accent-dim: rgba(250, 45, 72, 0.16);
+  --radius-md: 14px;
+  --radius-lg: 18px;
+}
+:root[data-theme="apple-glass"] .panel {
+  backdrop-filter: blur(24px) saturate(1.4);
+}
+:root[data-theme="apple-glass"] .brand-icon {
+  background: linear-gradient(135deg, #fa2d48 0%, #fb7185 100%);
+  color: #fff;
+  box-shadow: 0 4px 16px rgba(250, 45, 72, 0.34);
+}
+:root[data-theme="apple-glass"] .btn-primary,
+:root[data-theme="apple-glass"] .big-play-btn,
+:root[data-theme="apple-glass"] .card-play-fab,
+:root[data-theme="apple-glass"] .quick-card-play {
+  color: #ffffff;
+}
+
+:root[data-theme="tidal-hifi"] {
+  --bg-root: #000000;
+  --bg-panel: #050507;
+  --bg-elevated: #0b0c10;
+  --bg-hover: #14161d;
+  --border-subtle: rgba(255, 255, 255, 0.085);
+  --border-strong: rgba(0, 229, 255, 0.25);
+  --accent: #00e5ff;
+  --accent-hover: #4df0ff;
+  --accent-dim: rgba(0, 229, 255, 0.14);
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+}
+:root[data-theme="tidal-hifi"] .brand-icon {
+  background: linear-gradient(135deg, #00e5ff 0%, #3b82f6 100%);
+  color: #020810;
+  box-shadow: 0 4px 18px rgba(0, 229, 255, 0.3);
+}
+
+:root[data-theme="canvas-focus"] {
+  --sidebar-w: 76px;
+  --right-w: 416px;
+}
+:root[data-theme="canvas-focus"] .sidebar {
+  padding: 14px 8px 10px;
+  align-items: center;
+}
+:root[data-theme="canvas-focus"] .brand-row {
+  padding: 2px 0 6px;
+  justify-content: center;
+}
+:root[data-theme="canvas-focus"] .brand-text,
+:root[data-theme="canvas-focus"] .nav-label,
+:root[data-theme="canvas-focus"] .nav-count,
+:root[data-theme="canvas-focus"] .tile-meta {
+  display: none;
+}
+:root[data-theme="canvas-focus"] .nav-item,
+:root[data-theme="canvas-focus"] .liked-tile,
+:root[data-theme="canvas-focus"] .playlist-row {
+  justify-content: center;
+  padding: 10px;
+}
+:root[data-theme="canvas-focus"] .library-header {
+  justify-content: center;
+  padding: 2px 0;
+}
+:root[data-theme="canvas-focus"] .canvas-stage {
+  max-height: 560px;
+}
+
+.update-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.update-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 99px;
+  background: var(--accent-dim);
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: background 0.15s, transform 0.12s;
+}
+.update-pill:hover {
+  background: var(--accent);
+  color: #05160b;
+  transform: scale(1.03);
+}
+.update-pill svg {
+  width: 14px;
+  height: 14px;
 }
 
 /* Custom sleek scrollbars */
@@ -1570,10 +1688,10 @@ svg {
 /* ============== Bottom Player Bar ============== */
 .player-bar {
   display: grid;
-  grid-template-columns: minmax(220px, 1fr) minmax(320px, 1.45fr) minmax(200px, 1fr);
+  grid-template-columns: minmax(210px, 1fr) minmax(290px, 1.32fr) minmax(268px, 1fr);
   align-items: center;
   gap: 16px;
-  padding: 0 14px;
+  padding: 0 22px 0 16px;
   background: var(--bg-root);
 }
 
@@ -1730,6 +1848,8 @@ svg {
   -webkit-appearance: none;
   appearance: none;
   flex: 1;
+  min-width: 0;
+  width: 100%;
   height: 4px;
   border-radius: 99px;
   background: rgba(255, 255, 255, 0.18);
@@ -1765,13 +1885,18 @@ svg {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 6px;
+  padding-right: 6px;
+  min-width: 0;
 }
 .vol-wrap {
   display: flex;
   align-items: center;
-  gap: 6px;
-  width: 124px;
+  gap: 8px;
+  width: 132px;
+  min-width: 112px;
+  padding-right: 4px;
+  flex-shrink: 0;
 }
 
 /* ============== Settings View ============== */
@@ -1794,7 +1919,101 @@ svg {
   font-weight: 800;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
+}
+.settings-card h3 svg {
+  width: 18px;
+  height: 18px;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.theme-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 12px;
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--border-subtle);
+  text-align: left;
+  transition: border-color 0.15s, background 0.15s, transform 0.12s;
+}
+.theme-card:hover {
+  background: rgba(255, 255, 255, 0.075);
+  border-color: var(--border-strong);
+}
+.theme-card.active {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+.theme-preview {
+  height: 38px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  padding: 6px;
+  gap: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.theme-swatch-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+.theme-name {
+  font-size: 13px;
+  font-weight: 700;
+}
+.theme-desc {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.notice-box {
+  font-size: 12px;
+  line-height: 1.45;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--gold-dim);
+  border: 1px solid rgba(245, 185, 66, 0.3);
+  color: #fde68a;
+}
+.notice-box.ok {
+  background: var(--accent-dim);
+  border-color: rgba(30, 215, 96, 0.32);
+  color: #bbf7d0;
+}
+
+.update-progress-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+.update-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 99px;
+  transition: width 0.25s ease;
+}
+.release-notes-box {
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 10px 12px;
+  max-height: 120px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  line-height: 1.5;
 }
 .settings-desc {
   font-size: 12.5px;

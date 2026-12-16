@@ -4,6 +4,7 @@ pub mod config;
 pub mod library;
 pub mod media_keys;
 pub mod models;
+pub mod updater;
 
 use crate::audio::AudioEngine;
 use crate::canvas::{attach_canvas_direct, probe_video, trim_canvas_clip};
@@ -14,7 +15,8 @@ use crate::library::metadata::find_cached_cover;
 use crate::library::{FolderWatcher, LibraryStore};
 use crate::media_keys::OsMediaControls;
 use crate::models::{
-    CanvasTrimRequest, LibrarySnapshot, PlaybackStatus, Playlist, RepeatMode, VideoProbeInfo,
+    CanvasTrimRequest, LibrarySnapshot, PlaybackStatus, Playlist, RepeatMode, UpdateCheckResult,
+    VideoProbeInfo,
 };
 use http::{Response, StatusCode};
 use http_range::HttpRange;
@@ -25,6 +27,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -45,6 +48,7 @@ pub struct AppState {
     watcher: Mutex<Option<FolderWatcher>>,
     media_controls: Mutex<Option<OsMediaControls>>,
     app_handle: Mutex<Option<AppHandle>>,
+    playback_seq: AtomicU64,
 }
 
 impl AppState {
@@ -66,6 +70,7 @@ impl AppState {
             watcher: Mutex::new(None),
             media_controls: Mutex::new(None),
             app_handle: Mutex::new(None),
+            playback_seq: AtomicU64::new(1),
         }
     }
 
@@ -78,6 +83,7 @@ impl AppState {
     }
 
     fn playback_status(&self) -> PlaybackStatus {
+        let seq = self.playback_seq.fetch_add(1, Ordering::AcqRel);
         let q = self.queue.lock();
         let track_id = q
             .current_index
@@ -92,6 +98,7 @@ impl AppState {
         if let Some(ref engine) = *self.engine.lock() {
             let snap = engine.snapshot();
             PlaybackStatus {
+                seq,
                 track_id,
                 is_playing: snap.is_playing,
                 position_secs: snap.position_secs,
@@ -110,6 +117,7 @@ impl AppState {
         } else {
             let cfg = self.config.lock();
             PlaybackStatus {
+                seq,
                 track_id,
                 is_playing: false,
                 position_secs: 0.0,
@@ -128,11 +136,12 @@ impl AppState {
         }
     }
 
-    fn emit_playback(&self) {
+    fn emit_playback(&self) -> PlaybackStatus {
+        let status = self.playback_status();
         if let Some(ref handle) = *self.app_handle.lock() {
-            let status = self.playback_status();
-            let _ = handle.emit("playback-tick", status);
+            let _ = handle.emit("playback-tick", &status);
         }
+        status
     }
 
     fn emit_library(&self) {
@@ -143,7 +152,7 @@ impl AppState {
         }
     }
 
-    fn start_track_at_index(&self, index: usize, auto_play: bool) -> Result<(), String> {
+    fn start_track_at_index(&self, index: usize, auto_play: bool) -> Result<PlaybackStatus, String> {
         let track_id = {
             let mut q = self.queue.lock();
             if index >= q.track_ids.len() {
@@ -177,11 +186,10 @@ impl AppState {
             mc.update_track(&track, auto_play, 0.0);
         }
 
-        self.emit_playback();
-        Ok(())
+        Ok(self.emit_playback())
     }
 
-    fn advance_track(&self, from_auto_end: bool) {
+    fn advance_track(&self, from_auto_end: bool) -> PlaybackStatus {
         let next_idx = {
             let q = self.queue.lock();
             if q.track_ids.is_empty() {
@@ -204,7 +212,9 @@ impl AppState {
         };
 
         if let Some(idx) = next_idx {
-            let _ = self.start_track_at_index(idx, true);
+            if let Ok(status) = self.start_track_at_index(idx, true) {
+                return status;
+            }
         } else {
             if let Some(ref engine) = *self.engine.lock() {
                 engine.stop();
@@ -212,11 +222,11 @@ impl AppState {
             if let Some(ref mut mc) = *self.media_controls.lock() {
                 mc.set_stopped();
             }
-            self.emit_playback();
         }
+        self.emit_playback()
     }
 
-    fn previous_track(&self) {
+    fn previous_track(&self) -> PlaybackStatus {
         let pos = self
             .engine
             .lock()
@@ -224,13 +234,11 @@ impl AppState {
             .map(|e| e.snapshot().position_secs)
             .unwrap_or(0.0);
 
-        // Like Spotify: if past 3 seconds, restart the current track first
         if pos > 3.0 {
             if let Some(ref engine) = *self.engine.lock() {
                 engine.seek(0.0);
             }
-            self.emit_playback();
-            return;
+            return self.emit_playback();
         }
 
         let prev_idx = {
@@ -248,30 +256,30 @@ impl AppState {
             }
         };
 
-        if let Some(idx) = prev_idx {
-            let _ = self.start_track_at_index(idx, true);
+        if let Some(idx) = prev_idx
+            && let Ok(status) = self.start_track_at_index(idx, true)
+        {
+            return status;
         }
+        self.emit_playback()
     }
 
-    fn toggle_play_pause_inner(&self) {
+    /// Zero-latency synchronous toggle using atomic engine state so clicking Pause works
+    /// on the very first click with zero race conditions.
+    fn toggle_play_pause_inner(&self) -> PlaybackStatus {
         let has_current = self.queue.lock().current_index.is_some();
         if !has_current {
             let has_any = !self.queue.lock().track_ids.is_empty();
-            if has_any {
-                let _ = self.start_track_at_index(0, true);
+            if has_any
+                && let Ok(status) = self.start_track_at_index(0, true)
+            {
+                return status;
             }
-            return;
+            return self.emit_playback();
         }
 
         let (now_playing, pos) = if let Some(ref engine) = *self.engine.lock() {
-            let snap = engine.snapshot();
-            if snap.is_playing {
-                engine.pause();
-                (false, snap.position_secs)
-            } else {
-                engine.play();
-                (true, snap.position_secs)
-            }
+            engine.toggle_play_pause()
         } else {
             (false, 0.0)
         };
@@ -279,7 +287,7 @@ impl AppState {
         if let Some(ref mut mc) = *self.media_controls.lock() {
             mc.update_playback(now_playing, pos);
         }
-        self.emit_playback();
+        self.emit_playback()
     }
 
     fn rebuild_watcher(self: &Arc<Self>) {
@@ -331,7 +339,6 @@ fn rescan_library(state: State<'_, Arc<AppState>>) -> LibrarySnapshot {
     let snap = lib.snapshot(&cfg, AppState::media_base_url());
     drop(lib);
 
-    // If queue is empty, populate it with the freshly scanned tracks
     let mut q = state.queue.lock();
     if q.track_ids.is_empty() {
         q.track_ids = snap.tracks.iter().map(|t| t.id.clone()).collect();
@@ -372,10 +379,7 @@ async fn add_music_folder(
 }
 
 #[tauri::command]
-fn remove_music_folder(
-    state: State<'_, Arc<AppState>>,
-    folder: String,
-) -> LibrarySnapshot {
+fn remove_music_folder(state: State<'_, Arc<AppState>>, folder: String) -> LibrarySnapshot {
     let norm = folder
         .replace('/', "\\")
         .trim_end_matches('\\')
@@ -420,26 +424,22 @@ fn play_track(
         }
     };
 
-    state.start_track_at_index(target_idx, true)?;
-    Ok(state.playback_status())
+    state.start_track_at_index(target_idx, true)
 }
 
 #[tauri::command]
 fn toggle_play_pause(state: State<'_, Arc<AppState>>) -> PlaybackStatus {
-    state.toggle_play_pause_inner();
-    state.playback_status()
+    state.toggle_play_pause_inner()
 }
 
 #[tauri::command]
 fn next_track(state: State<'_, Arc<AppState>>) -> PlaybackStatus {
-    state.advance_track(false);
-    state.playback_status()
+    state.advance_track(false)
 }
 
 #[tauri::command]
 fn prev_track(state: State<'_, Arc<AppState>>) -> PlaybackStatus {
-    state.previous_track();
-    state.playback_status()
+    state.previous_track()
 }
 
 #[tauri::command]
@@ -452,12 +452,10 @@ fn seek_to(state: State<'_, Arc<AppState>>, position_secs: f64) -> PlaybackStatu
             .engine
             .lock()
             .as_ref()
-            .is_some_and(|e| e.snapshot().is_playing);
+            .is_some_and(|e| e.is_playing_fast());
         mc.update_playback(playing, position_secs);
     }
-    let status = state.playback_status();
-    state.emit_playback();
-    status
+    state.emit_playback()
 }
 
 #[tauri::command]
@@ -537,7 +535,11 @@ fn add_to_queue(state: State<'_, Arc<AppState>>, track_id: String) -> PlaybackSt
 #[tauri::command]
 fn play_next_in_queue(state: State<'_, Arc<AppState>>, track_id: String) -> PlaybackStatus {
     let mut q = state.queue.lock();
-    let insert_at = q.current_index.map(|i| i + 1).unwrap_or(0).min(q.track_ids.len());
+    let insert_at = q
+        .current_index
+        .map(|i| i + 1)
+        .unwrap_or(0)
+        .min(q.track_ids.len());
     q.track_ids.insert(insert_at, track_id);
     drop(q);
     state.playback_status()
@@ -738,7 +740,7 @@ fn clear_track_canvas(state: State<'_, Arc<AppState>>, track_id: String) -> Libr
     snap
 }
 
-// ======================= Download Any 2x1 & Config Commands =======================
+// ======================= Download Any Sync, Config & Auto-Updater Commands =======================
 
 #[tauri::command]
 fn set_download_any_format(
@@ -746,6 +748,11 @@ fn set_download_any_format(
     format_variant: String,
 ) -> Result<LibrarySnapshot, String> {
     set_download_any_audio_format(&format_variant).map_err(|e| format!("{e:#}"))?;
+    {
+        let mut cfg = state.config.lock();
+        cfg.preferred_download_any_format = Some(format_variant);
+        cfg.save();
+    }
     let cfg = state.config.lock().clone();
     Ok(state
         .library
@@ -764,14 +771,19 @@ fn update_preferences(
     auto_match_canvas_by_id: Option<bool>,
     sync_download_any_folder: Option<bool>,
     show_canvas_panel: Option<bool>,
+    ui_theme: Option<String>,
+    auto_check_updates: Option<bool>,
 ) -> LibrarySnapshot {
+    let mut needs_rescan = false;
     {
         let mut cfg = state.config.lock();
         if let Some(v) = auto_match_canvas_by_id {
             cfg.auto_match_canvas_by_id = v;
+            needs_rescan = true;
         }
         if let Some(v) = sync_download_any_folder {
             cfg.sync_download_any_folder = v;
+            needs_rescan = true;
             if v {
                 let da = detect_download_any();
                 if let Some(dir) = da.output_dir {
@@ -782,15 +794,53 @@ fn update_preferences(
         if let Some(v) = show_canvas_panel {
             cfg.show_canvas_panel = v;
         }
+        if let Some(theme) = ui_theme
+            && matches!(
+                theme.as_str(),
+                "spotify" | "apple-glass" | "tidal-hifi" | "canvas-focus"
+            )
+        {
+            cfg.ui_theme = theme;
+        }
+        if let Some(v) = auto_check_updates {
+            cfg.auto_check_updates = v;
+        }
         cfg.save();
     }
     let cfg = state.config.lock().clone();
-    state.library.lock().rescan(&cfg);
-    state.rebuild_watcher();
+    if needs_rescan {
+        state.library.lock().rescan(&cfg);
+        state.rebuild_watcher();
+    }
     state
         .library
         .lock()
         .snapshot(&cfg, AppState::media_base_url())
+}
+
+#[tauri::command]
+async fn check_for_updates() -> Result<UpdateCheckResult, String> {
+    tauri::async_runtime::spawn_blocking(updater::check_for_updates)
+        .await
+        .map_err(|e| format!("Error interno buscando actualizaciones: {e}"))?
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle, download_url: String) -> Result<(), String> {
+    let emit_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        updater::download_and_install_update(&download_url, |ev| {
+            let _ = emit_handle.emit("update-progress", ev);
+        })
+    })
+    .await
+    .map_err(|e| format!("Error interno instalando actualización: {e}"))?
+    .map_err(|e| format!("{e:#}"))?;
+
+    // Exit cleanly so the detached self-replacement script swaps the exe and relaunches Play Any
+    app.exit(0);
+    Ok(())
 }
 
 #[tauri::command]
@@ -800,6 +850,17 @@ fn open_in_explorer(path: String) {
         let _ = std::process::Command::new("explorer")
             .args(["/select,", &path])
             .spawn();
+    }
+}
+
+#[tauri::command]
+fn open_external_url(url: String) {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer").arg(&url).spawn();
     }
 }
 
@@ -836,10 +897,7 @@ fn serve_file_with_range(path: &Path, range_header: Option<&str>) -> Response<Ve
         }
     };
 
-    let file_len = match file.metadata() {
-        Ok(m) => m.len(),
-        Err(_) => 0,
-    };
+    let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
     let mime = mime_for_path(path);
 
     if let Some(range_str) = range_header
@@ -848,7 +906,6 @@ fn serve_file_with_range(path: &Path, range_header: Option<&str>) -> Response<Ve
         match HttpRange::parse(range_str, file_len) {
             Ok(ranges) if !ranges.is_empty() => {
                 let r = ranges[0];
-                // Cap individual range chunks to 4 MiB so large unclipped MP4s stream smoothly
                 let capped_len = r.length.min(4 * 1024 * 1024);
                 let mut buf = vec![0u8; capped_len as usize];
                 if file.seek(SeekFrom::Start(r.start)).is_ok()
@@ -860,7 +917,10 @@ fn serve_file_with_range(path: &Path, range_header: Option<&str>) -> Response<Ve
                         .header("Content-Type", mime)
                         .header("Accept-Ranges", "bytes")
                         .header("Access-Control-Allow-Origin", "*")
-                        .header("Content-Range", format!("bytes {}-{}/{}", r.start, end, file_len))
+                        .header(
+                            "Content-Range",
+                            format!("bytes {}-{}/{}", r.start, end, file_len),
+                        )
                         .header("Content-Length", capped_len.to_string())
                         .body(buf)
                         .unwrap();
@@ -941,6 +1001,8 @@ fn handle_media_request(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    updater::cleanup_old_backup();
+
     let state = Arc::new(AppState::new());
     let protocol_state = Arc::clone(&state);
     let setup_state = Arc::clone(&state);
@@ -955,7 +1017,6 @@ pub fn run() {
             let handle = app.handle().clone();
             *setup_state.app_handle.lock() = Some(handle.clone());
 
-            // Initialize pure-Rust Opus + FLAC audio engine
             let (init_vol, init_muted) = {
                 let cfg = setup_state.config.lock();
                 (cfg.volume, cfg.muted)
@@ -974,10 +1035,8 @@ pub fn run() {
                 }
             }
 
-            // Start watching Download Any & user music folders for live auto-updates
             setup_state.rebuild_watcher();
 
-            // Wire OS Media Keys / Windows SMTC
             #[cfg(windows)]
             let hwnd = app
                 .get_webview_window("main")
@@ -1004,9 +1063,15 @@ pub fn run() {
                         }
                         st.emit_playback();
                     }
-                    MediaControlEvent::Toggle => st.toggle_play_pause_inner(),
-                    MediaControlEvent::Next => st.advance_track(false),
-                    MediaControlEvent::Previous => st.previous_track(),
+                    MediaControlEvent::Toggle => {
+                        st.toggle_play_pause_inner();
+                    }
+                    MediaControlEvent::Next => {
+                        st.advance_track(false);
+                    }
+                    MediaControlEvent::Previous => {
+                        st.previous_track();
+                    }
                     MediaControlEvent::Stop => {
                         if let Some(ref eng) = *st.engine.lock() {
                             eng.stop();
@@ -1018,13 +1083,13 @@ pub fn run() {
             });
             *setup_state.media_controls.lock() = controls;
 
-            // Background UI playback ticker (~16 fps while playing for smooth scrubber & visualizer)
+            // Low-overhead playback ticker (~12.5 fps while playing, sleeps quietly while paused)
             let tick_state = Arc::downgrade(&setup_state);
             std::thread::Builder::new()
                 .name("play-any-ticker".to_string())
                 .spawn(move || {
                     loop {
-                        std::thread::sleep(Duration::from_millis(65));
+                        std::thread::sleep(Duration::from_millis(80));
                         let Some(st) = tick_state.upgrade() else {
                             break;
                         };
@@ -1032,7 +1097,7 @@ pub fn run() {
                             .engine
                             .lock()
                             .as_ref()
-                            .is_some_and(|e| e.snapshot().is_playing);
+                            .is_some_and(|e| e.is_playing_fast());
                         if playing {
                             st.emit_playback();
                         }
@@ -1075,7 +1140,10 @@ pub fn run() {
             set_download_any_format,
             get_config,
             update_preferences,
+            check_for_updates,
+            install_update,
             open_in_explorer,
+            open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("Error al ejecutar Play Any");

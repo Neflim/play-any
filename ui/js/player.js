@@ -118,6 +118,17 @@ export function syncActiveRowHighlights() {
       idxPlay.innerHTML = isAct && playing ? Icons.pause : Icons.play;
     }
   });
+
+  document.querySelectorAll("[data-quick-play], [data-card-play]").forEach((card) => {
+    if (!card.classList.contains("quick-card") && !card.classList.contains("media-card")) return;
+    const id = card.dataset.quickPlay || card.dataset.cardPlay;
+    const isActPlaying = id === activeId && playing;
+    card.classList.toggle("is-playing", isActPlaying);
+    const fab = card.querySelector(".quick-card-play, .card-play-fab");
+    if (fab) {
+      fab.innerHTML = isActPlaying ? Icons.pause : Icons.play;
+    }
+  });
 }
 
 export function renderQueuePanel(container, callbacks) {
