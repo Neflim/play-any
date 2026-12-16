@@ -10,6 +10,9 @@ import {
 } from "./state.js";
 
 let lastPlayerTrackKey = "";
+let lastPlayIconState = null;
+let lastRepeatIconState = null;
+let lastVolIconState = null;
 let smoothedPulse = 0;
 
 export function updatePlayerBar() {
@@ -32,6 +35,8 @@ export function updatePlayerBar() {
     const artistEl = document.getElementById("player-artist");
     const badgeEl = document.getElementById("player-badge");
     const likeEl = document.getElementById("player-like");
+    const addPlEl = document.getElementById("player-add-playlist");
+    const moreEl = document.getElementById("player-more");
 
     if (track) {
       coverEl.innerHTML = track.cover_url
@@ -46,6 +51,8 @@ export function updatePlayerBar() {
       likeEl.style.display = "grid";
       likeEl.innerHTML = track.liked ? Icons.heartFilled : Icons.heart;
       likeEl.classList.toggle("active", track.liked);
+      if (addPlEl) addPlEl.style.display = "grid";
+      if (moreEl) moreEl.style.display = "grid";
     } else {
       coverEl.innerHTML = Icons.music;
       titleEl.textContent = "Sin reproducción";
@@ -53,31 +60,44 @@ export function updatePlayerBar() {
       artistEl.dataset.artist = "";
       badgeEl.style.display = "none";
       likeEl.style.display = "none";
+      if (addPlEl) addPlEl.style.display = "none";
+      if (moreEl) moreEl.style.display = "none";
     }
   }
 
-  // Transport buttons
+  // Transport buttons — ONLY mutate innerHTML when state actually changes!
+  // Replacing SVG innerHTML every 80ms while the mouse button is down causes WebView2 to drop clicks.
   const playBtn = document.getElementById("btn-play");
-  playBtn.innerHTML = pb.is_playing ? Icons.pause : Icons.play;
+  if (lastPlayIconState !== pb.is_playing) {
+    lastPlayIconState = pb.is_playing;
+    playBtn.innerHTML = pb.is_playing ? Icons.pause : Icons.play;
+  }
 
   const shuffleBtn = document.getElementById("btn-shuffle");
   shuffleBtn.classList.toggle("active", Boolean(pb.shuffle));
 
   const repeatBtn = document.getElementById("btn-repeat");
-  repeatBtn.innerHTML = pb.repeat_mode === "one" ? Icons.repeatOne : Icons.repeat;
-  repeatBtn.classList.toggle("active", pb.repeat_mode !== "off");
-  repeatBtn.title =
-    pb.repeat_mode === "one"
-      ? "Repetir canción"
-      : pb.repeat_mode === "all"
-        ? "Repetir cola"
-        : "Repetir desactivado";
+  if (lastRepeatIconState !== pb.repeat_mode) {
+    lastRepeatIconState = pb.repeat_mode;
+    repeatBtn.innerHTML = pb.repeat_mode === "one" ? Icons.repeatOne : Icons.repeat;
+    repeatBtn.classList.toggle("active", pb.repeat_mode !== "off");
+    repeatBtn.title =
+      pb.repeat_mode === "one"
+        ? "Repetir canción"
+        : pb.repeat_mode === "all"
+          ? "Repetir cola"
+          : "Repetir desactivado";
+  }
 
   // Volume & mute icon
   const muteBtn = document.getElementById("btn-mute");
   const vol = pb.muted ? 0 : pb.volume;
-  muteBtn.innerHTML =
-    vol <= 0.001 ? Icons.volumeMute : vol < 0.45 ? Icons.volumeLow : Icons.volumeHigh;
+  const volState = vol <= 0.001 ? "mute" : vol < 0.45 ? "low" : "high";
+  if (lastVolIconState !== volState) {
+    lastVolIconState = volState;
+    muteBtn.innerHTML =
+      volState === "mute" ? Icons.volumeMute : volState === "low" ? Icons.volumeLow : Icons.volumeHigh;
+  }
 
   const volSlider = document.getElementById("volume-slider");
   if (document.activeElement !== volSlider) {
@@ -111,6 +131,10 @@ export function syncActiveRowHighlights() {
   document.querySelectorAll("[data-track-row]").forEach((row) => {
     const id = row.dataset.trackRow;
     const isAct = id === activeId;
+    const stateStr = isAct && playing ? "playing" : isAct ? "paused" : "idle";
+    if (row.dataset.playVisual === stateStr) return;
+    row.dataset.playVisual = stateStr;
+
     row.classList.toggle("active", isAct);
     row.classList.toggle("paused", isAct && !playing);
     const idxPlay = row.querySelector(".idx-play");
@@ -123,6 +147,10 @@ export function syncActiveRowHighlights() {
     if (!card.classList.contains("quick-card") && !card.classList.contains("media-card")) return;
     const id = card.dataset.quickPlay || card.dataset.cardPlay;
     const isActPlaying = id === activeId && playing;
+    const stateStr = isActPlaying ? "playing" : "idle";
+    if (card.dataset.playVisual === stateStr) return;
+    card.dataset.playVisual = stateStr;
+
     card.classList.toggle("is-playing", isActPlaying);
     const fab = card.querySelector(".quick-card-play, .card-play-fab");
     if (fab) {
@@ -157,7 +185,7 @@ export function renderQueuePanel(container, callbacks) {
         ? `
       <div class="info-card">
         <div class="info-card-title"><span>Sonando ahora</span></div>
-        <div class="queue-item current">
+        <div class="queue-item current" data-queue-track-id="${currentTrack.id}">
           <div class="track-thumb">
             ${currentTrack.cover_url ? `<img src="${mediaUrl(currentTrack.cover_url)}" alt="" />` : Icons.music}
           </div>
@@ -165,6 +193,9 @@ export function renderQueuePanel(container, callbacks) {
             <div class="tile-title">${escapeHtml(currentTrack.title)}</div>
             <div class="tile-sub">${escapeHtml(currentTrack.artist)}</div>
           </div>
+          <button class="queue-more" data-queue-menu-id="${currentTrack.id}" title="Más opciones / Añadir a playlist">
+            ${Icons.more}
+          </button>
           ${state.playback.is_playing ? eqBarsHtml() : ""}
         </div>
       </div>
@@ -183,7 +214,7 @@ export function renderQueuePanel(container, callbacks) {
                 .slice(0, 60)
                 .map(
                   ({ idx, track }) => `
-            <div class="queue-item" data-queue-play-id="${track.id}">
+            <div class="queue-item" data-queue-play-id="${track.id}" data-queue-track-id="${track.id}">
               <div class="track-thumb" style="width:36px;height:36px;">
                 ${track.cover_url ? `<img src="${mediaUrl(track.cover_url)}" alt="" />` : Icons.music}
               </div>
@@ -191,6 +222,9 @@ export function renderQueuePanel(container, callbacks) {
                 <div class="tile-title">${escapeHtml(track.title)}</div>
                 <div class="tile-sub">${escapeHtml(track.artist)} · ${escapeHtml(track.codec)}</div>
               </div>
+              <button class="queue-more" data-queue-menu-id="${track.id}" title="Más opciones / Añadir a playlist">
+                ${Icons.more}
+              </button>
               <button class="queue-remove" data-queue-remove-idx="${idx}" title="Quitar de la cola">
                 ${Icons.close}
               </button>
@@ -206,8 +240,23 @@ export function renderQueuePanel(container, callbacks) {
 
   container.querySelectorAll("[data-queue-play-id]").forEach((el) => {
     el.addEventListener("click", (e) => {
-      if (e.target.closest("[data-queue-remove-idx]")) return;
+      if (e.target.closest("[data-queue-remove-idx]") || e.target.closest("[data-queue-menu-id]")) return;
       callbacks.playTrack(el.dataset.queuePlayId, null);
+    });
+  });
+
+  container.querySelectorAll("[data-queue-track-id]").forEach((el) => {
+    el.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      callbacks.openTrackContextMenu(el.dataset.queueTrackId, e.clientX, e.clientY, null);
+    });
+  });
+
+  container.querySelectorAll("[data-queue-menu-id]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const rect = btn.getBoundingClientRect();
+      callbacks.openTrackContextMenu(btn.dataset.queueMenuId, rect.left - 190, rect.bottom + 4, null);
     });
   });
 
@@ -221,4 +270,7 @@ export function renderQueuePanel(container, callbacks) {
 
 export function invalidatePlayerCache() {
   lastPlayerTrackKey = "";
+  lastPlayIconState = null;
+  lastRepeatIconState = null;
+  lastVolIconState = null;
 }

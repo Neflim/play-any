@@ -1,6 +1,8 @@
 use crate::library::metadata::find_cached_cover;
 use crate::models::Track;
-use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig};
+use souvlaki::{
+    MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
+};
 use std::ffi::c_void;
 use std::time::Duration;
 
@@ -21,28 +23,65 @@ impl OsMediaControls {
             display_name: "Play Any",
             hwnd,
         };
-        let mut controls = MediaControls::new(config).ok()?;
-        controls.attach(on_event).ok()?;
+        let mut controls = match MediaControls::new(config) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("[play-any smtc] Error creando MediaControls: {e}");
+                return None;
+            }
+        };
+        if let Err(e) = controls.attach(on_event) {
+            eprintln!("[play-any smtc] Error registrando eventos SMTC: {e}");
+            return None;
+        }
         Some(Self { controls })
     }
 
     pub fn update_track(&mut self, track: &Track, is_playing: bool, position_secs: f64) {
+        // IMPORTANT (Windows souvlaki 0.9 quirk):
+        // souvlaki strips ONLY "file://" (2 slashes) and passes the remainder straight to
+        // WinRT `StorageFile::GetFileFromPathAsync`, which strictly requires native Win32 paths
+        // with backslashes and NO leading slash (e.g. `file://C:\Users\...\cover.jpg`).
         let cover_uri = find_cached_cover(&track.id).map(|p| {
-            let s = p.to_string_lossy().replace('\\', "/");
-            format!("file:///{s}")
+            #[cfg(windows)]
+            {
+                let native = p.to_string_lossy().replace('/', "\\");
+                format!("file://{native}")
+            }
+            #[cfg(not(windows))]
+            {
+                format!("file://{}", p.to_string_lossy())
+            }
         });
+
         let dur = if track.duration_secs > 0.0 {
             Some(Duration::from_secs_f64(track.duration_secs))
         } else {
             None
         };
-        let _ = self.controls.set_metadata(MediaMetadata {
+
+        let meta_with_cover = MediaMetadata {
             title: Some(&track.title),
             album: Some(&track.album),
             artist: Some(&track.artist),
             cover_url: cover_uri.as_deref(),
             duration: dur,
-        });
+        };
+
+        if let Err(e) = self.controls.set_metadata(meta_with_cover) {
+            eprintln!("[play-any smtc] set_metadata con carátula falló ({e}), reintentando sin carátula");
+            let meta_fallback = MediaMetadata {
+                title: Some(&track.title),
+                album: Some(&track.album),
+                artist: Some(&track.artist),
+                cover_url: None,
+                duration: dur,
+            };
+            if let Err(e2) = self.controls.set_metadata(meta_fallback) {
+                eprintln!("[play-any smtc] set_metadata fallback falló: {e2}");
+            }
+        }
+
         self.update_playback(is_playing, position_secs);
     }
 

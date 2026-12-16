@@ -115,7 +115,7 @@
 
     <!-- BOTTOM PLAYER BAR -->
     <footer class="player-bar">
-      <div class="player-left">
+      <div class="player-left" id="player-left">
         <div id="player-cover" class="player-cover" title="Abrir vista inmersiva"></div>
         <div class="player-meta">
           <div id="player-title" class="player-title">Sin reproducción</div>
@@ -124,7 +124,11 @@
             <span id="player-badge" class="codec-badge badge-std" style="display:none;"></span>
           </div>
         </div>
-        <button id="player-like" class="ctrl-btn" title="Me gusta (L)" style="display:none;"></button>
+        <div class="player-left-actions">
+          <button id="player-like" class="ctrl-btn" title="Me gusta (L)" style="display:none;"></button>
+          <button id="player-add-playlist" class="ctrl-btn" title="Añadir a playlist" style="display:none;"></button>
+          <button id="player-more" class="ctrl-btn" title="Más opciones de la canción" style="display:none;"></button>
+        </div>
       </div>
 
       <div class="player-center">

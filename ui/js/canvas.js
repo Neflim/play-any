@@ -13,6 +13,7 @@ import {
 const colorCache = new Map();
 let lastRenderedCanvasKey = "";
 let lastCinemaTrackKey = "";
+let lastCinemaPlayState = null;
 
 // Extracts a vibrant ambient color from the current track's album cover (just like Spotify Desktop!)
 export function updateAmbientFromCover(coverRelUrl) {
@@ -167,6 +168,9 @@ export function renderNowPlayingCanvas(container, callbacks, force = false) {
           <button class="glass-icon-btn" id="canvas-edit-btn" title="Configurar / Recortar Canvas (10s+)">
             ${Icons.scissors}
           </button>
+          <button class="glass-icon-btn" id="canvas-more-btn" title="Más opciones de esta canción">
+            ${Icons.more}
+          </button>
           <button class="glass-icon-btn" id="canvas-cinema-btn" title="Pantalla completa (F)">
             ${Icons.expand}
           </button>
@@ -186,9 +190,13 @@ export function renderNowPlayingCanvas(container, callbacks, force = false) {
 
         <div class="canvas-cta-row">
           <span class="codec-badge ${codecClass(track.codec)}">${escapeHtml(track.quality_badge)}</span>
+          <button class="canvas-action-pill" id="canvas-add-pl-btn" title="Añadir a una playlist">
+            ${Icons.plus}
+            <span>Playlist</span>
+          </button>
           <button class="canvas-action-pill" id="canvas-cta-btn">
             ${Icons.canvas}
-            <span>${hasCanvas ? "Cambiar Canvas" : "+ Agregar Canvas (10s+)"}</span>
+            <span>${hasCanvas ? "Canvas" : "+ Canvas (10s+)"}</span>
           </button>
         </div>
       </div>
@@ -248,6 +256,20 @@ export function renderNowPlayingCanvas(container, callbacks, force = false) {
 
   container.querySelector("#canvas-edit-btn")?.addEventListener("click", () => callbacks.openCanvasStudio(track.id));
   container.querySelector("#canvas-cta-btn")?.addEventListener("click", () => callbacks.openCanvasStudio(track.id));
+  container.querySelector("#canvas-add-pl-btn")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const rect = e.currentTarget.getBoundingClientRect();
+    callbacks.openPlaylistPicker(track.id, rect.left - 80, rect.top - 180);
+  });
+  container.querySelector("#canvas-more-btn")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const rect = e.currentTarget.getBoundingClientRect();
+    callbacks.openTrackContextMenu(track.id, rect.left - 190, rect.bottom + 6, null);
+  });
+  container.querySelector("#active-canvas-stage")?.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    callbacks.openTrackContextMenu(track.id, e.clientX, e.clientY, null);
+  });
   container.querySelector("#canvas-cinema-btn")?.addEventListener("click", () => callbacks.toggleCinema(true));
   container.querySelector("#canvas-like-btn")?.addEventListener("click", () => callbacks.toggleLike(track.id));
   container.querySelector("#canvas-artist-link")?.addEventListener("click", () => callbacks.openArtist(track.artist));
@@ -262,6 +284,7 @@ export function renderNowPlayingCanvas(container, callbacks, force = false) {
 export function invalidateCanvasCache() {
   lastRenderedCanvasKey = "";
   lastCinemaTrackKey = "";
+  lastCinemaPlayState = null;
 }
 
 // Renders Fullscreen Cinema Canvas Mode
@@ -378,9 +401,10 @@ export function renderCinemaOverlay(overlayEl, callbacks) {
     });
   }
 
-  // Update dynamic cinema transport/progress state
+  // Update dynamic cinema transport/progress state (only mutate play SVG when state changes!)
   const playBtn = overlayEl.querySelector("#cinema-play");
-  if (playBtn) {
+  if (playBtn && lastCinemaPlayState !== state.playback.is_playing) {
+    lastCinemaPlayState = state.playback.is_playing;
     playBtn.innerHTML = state.playback.is_playing ? Icons.pause : Icons.play;
   }
   const dur = state.playback.duration_secs || track.duration_secs || 0;

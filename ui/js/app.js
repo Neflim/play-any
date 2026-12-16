@@ -76,6 +76,8 @@ function mountStaticIcons() {
   document.getElementById("btn-toggle-queue").innerHTML = Icons.queue;
   document.getElementById("btn-cinema").innerHTML = Icons.expand;
   document.getElementById("btn-mute").innerHTML = Icons.volumeHigh;
+  document.getElementById("player-add-playlist").innerHTML = Icons.plus;
+  document.getElementById("player-more").innerHTML = Icons.more;
   document.getElementById("drop-overlay-icon").innerHTML = Icons.canvas;
   document.querySelectorAll(".modal-close.icon-btn-sm").forEach((b) => {
     b.innerHTML = Icons.close;
@@ -207,23 +209,80 @@ function closeContextMenu() {
   document.getElementById("context-menu").classList.remove("open");
 }
 
+function openPlaylistPickerMenu(trackId, x, y) {
+  const track = getTrack(trackId);
+  if (!track) return;
+  const menu = document.getElementById("context-menu");
+
+  const items = state.library.playlists.length
+    ? state.library.playlists
+        .map((pl) => {
+          const alreadyIn = pl.track_ids.includes(trackId);
+          return `
+            <button class="ctx-item" data-pick-pl="${pl.id}" data-in="${alreadyIn ? "1" : "0"}">
+              ${alreadyIn ? `<span style="color:var(--accent);">${Icons.check}</span>` : Icons.playlist}
+              <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(pl.name)}</span>
+            </button>
+          `;
+        })
+        .join("")
+    : `<div style="padding:8px 10px;font-size:12px;color:var(--text-muted);">Todavía no creaste ninguna playlist.</div>`;
+
+  menu.innerHTML = `
+    <div class="ctx-label">Añadir a playlist</div>
+    ${items}
+    <div class="ctx-sep"></div>
+    <button class="ctx-item" data-pick-new-pl="1" style="color:var(--accent);font-weight:700;">
+      ${Icons.plus}
+      <span>Nueva playlist con esta canción</span>
+    </button>
+  `;
+
+  menu.classList.add("open");
+  const rect = menu.getBoundingClientRect();
+  const left = Math.min(Math.max(8, x), window.innerWidth - rect.width - 10);
+  const top = Math.min(Math.max(8, y), window.innerHeight - rect.height - 10);
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+
+  menu.querySelectorAll("[data-pick-pl]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      closeContextMenu();
+      const plId = btn.dataset.pickPl;
+      const alreadyIn = btn.dataset.in === "1";
+      const plName = state.library.playlists.find((p) => p.id === plId)?.name || "playlist";
+      if (alreadyIn) {
+        await invoke("remove_track_from_playlist", { playlistId: plId, trackId });
+        toast(`Quitada de "${plName}"`);
+      } else {
+        await invoke("add_track_to_playlist", { playlistId: plId, trackId });
+        toast(`Añadida a "${plName}"`);
+      }
+    });
+  });
+
+  menu.querySelector("[data-pick-new-pl]")?.addEventListener("click", () => {
+    closeContextMenu();
+    openPlaylistModal(null, trackId);
+  });
+}
+
 function openTrackContextMenu(trackId, x, y, playlistCtxId = null) {
   const track = getTrack(trackId);
   if (!track) return;
   const menu = document.getElementById("context-menu");
 
-  const playlistItems = state.library.playlists.length
-    ? `
-      <div class="ctx-sep"></div>
-      <div class="ctx-label">Añadir a playlist</div>
-      ${state.library.playlists
-        .map(
-          (pl) =>
-            `<button class="ctx-item" data-ctx-add-pl="${pl.id}">${Icons.playlist}<span>${escapeHtml(pl.name)}</span></button>`
-        )
-        .join("")}
-    `
-    : "";
+  const playlistItems = `
+    <div class="ctx-sep"></div>
+    <div class="ctx-label">Añadir a playlist</div>
+    ${state.library.playlists
+      .map((pl) => {
+        const alreadyIn = pl.track_ids.includes(trackId);
+        return `<button class="ctx-item" data-ctx-add-pl="${pl.id}" data-in="${alreadyIn ? "1" : "0"}">${alreadyIn ? `<span style="color:var(--accent);">${Icons.check}</span>` : Icons.playlist}<span>${escapeHtml(pl.name)}</span></button>`;
+      })
+      .join("")}
+    <button class="ctx-item" data-ctx="new-pl-with-track" style="color:var(--accent);">${Icons.plus}<span>Nueva playlist con esta canción</span></button>
+  `;
 
   menu.innerHTML = `
     <button class="ctx-item" data-ctx="play">${Icons.play}<span>Reproducir ahora</span></button>
@@ -296,22 +355,34 @@ function openTrackContextMenu(trackId, x, y, playlistCtxId = null) {
     await invoke("remove_track_from_playlist", { playlistId: playlistCtxId, trackId });
     toast("Canción quitada de la playlist");
   });
+  menu.querySelector('[data-ctx="new-pl-with-track"]')?.addEventListener("click", () => {
+    closeContextMenu();
+    openPlaylistModal(null, trackId);
+  });
   menu.querySelectorAll("[data-ctx-add-pl]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       closeContextMenu();
       const plId = btn.dataset.ctxAddPl;
-      await invoke("add_track_to_playlist", { playlistId: plId, trackId });
+      const alreadyIn = btn.dataset.in === "1";
       const plName = state.library.playlists.find((p) => p.id === plId)?.name || "playlist";
-      toast(`Añadida a "${plName}"`);
+      if (alreadyIn) {
+        await invoke("remove_track_from_playlist", { playlistId: plId, trackId });
+        toast(`Quitada de "${plName}"`);
+      } else {
+        await invoke("add_track_to_playlist", { playlistId: plId, trackId });
+        toast(`Añadida a "${plName}"`);
+      }
     });
   });
 }
 
 // ======================= Playlist & Track Metadata Modals =======================
 let editingPlaylistId = null;
+let pendingTrackForNewPlaylist = null;
 
-function openPlaylistModal(playlistId = null) {
+function openPlaylistModal(playlistId = null, initialTrackId = null) {
   editingPlaylistId = playlistId;
+  pendingTrackForNewPlaylist = initialTrackId;
   const heading = document.getElementById("modal-playlist-heading");
   const nameIn = document.getElementById("pl-name-input");
   const descIn = document.getElementById("pl-desc-input");
@@ -322,7 +393,7 @@ function openPlaylistModal(playlistId = null) {
     nameIn.value = pl?.name || "";
     descIn.value = pl?.description || "";
   } else {
-    heading.textContent = "Nueva playlist";
+    heading.textContent = initialTrackId ? "Nueva playlist con esta canción" : "Nueva playlist";
     nameIn.value = "";
     descIn.value = "";
   }
@@ -417,6 +488,13 @@ const callbacks = {
   },
 
   openTrackContextMenu,
+  openPlaylistPicker: openPlaylistPickerMenu,
+
+  async addTrackToPlaylist(playlistId, trackId) {
+    await invoke("add_track_to_playlist", { playlistId, trackId });
+    const plName = state.library.playlists.find((p) => p.id === playlistId)?.name || "playlist";
+    toast(`Añadida a "${plName}"`);
+  },
 
   openCanvasStudio(trackId, initialProbe = null) {
     openCanvasStudioModal(trackId, initialProbe, {
@@ -621,6 +699,9 @@ function applyPlaybackUpdate(status) {
   state.playback = status;
 
   const track = getCurrentTrack();
+  if (track && prevTrackId !== status.track_id) {
+    track.last_played_unix = Math.floor(Date.now() / 1000);
+  }
   if (track && track.id !== lastTrackIdForAmbient) {
     lastTrackIdForAmbient = track.id;
     updateAmbientFromCover(track.cover_url);
@@ -736,6 +817,26 @@ function bindShellEvents() {
     const t = getCurrentTrack();
     if (t) callbacks.toggleLike(t.id);
   });
+  document.getElementById("player-add-playlist").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const t = getCurrentTrack();
+    if (!t) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    openPlaylistPickerMenu(t.id, rect.left, rect.top - 220);
+  });
+  document.getElementById("player-more").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const t = getCurrentTrack();
+    if (!t) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    openTrackContextMenu(t.id, rect.left, rect.top - 320, null);
+  });
+  document.getElementById("player-left").addEventListener("contextmenu", (e) => {
+    const t = getCurrentTrack();
+    if (!t) return;
+    e.preventDefault();
+    openTrackContextMenu(t.id, e.clientX, e.clientY - 260, null);
+  });
 
   // Player transport controls
   document.getElementById("btn-play").addEventListener("click", (e) => {
@@ -813,7 +914,16 @@ function bindShellEvents() {
       toast("Playlist actualizada");
     } else {
       const pl = await invoke("create_playlist", { name, description });
-      toast(`Playlist "${pl.name}" creada`);
+      if (pendingTrackForNewPlaylist) {
+        await invoke("add_track_to_playlist", {
+          playlistId: pl.id,
+          trackId: pendingTrackForNewPlaylist,
+        });
+        pendingTrackForNewPlaylist = null;
+        toast(`Playlist "${pl.name}" creada con la canción`);
+      } else {
+        toast(`Playlist "${pl.name}" creada`);
+      }
       callbacks.navigateTo("playlist", pl.id);
     }
     document.getElementById("modal-playlist").classList.remove("open");
@@ -841,7 +951,16 @@ function bindShellEvents() {
 
   // Close context menu on any outside click
   window.addEventListener("click", (e) => {
-    if (!e.target.closest("#context-menu") && !e.target.closest("[data-track-menu]")) {
+    if (
+      !e.target.closest("#context-menu") &&
+      !e.target.closest("[data-track-menu]") &&
+      !e.target.closest("[data-card-menu]") &&
+      !e.target.closest("[data-queue-menu-id]") &&
+      !e.target.closest("#player-add-playlist") &&
+      !e.target.closest("#player-more") &&
+      !e.target.closest("#canvas-add-pl-btn") &&
+      !e.target.closest("#canvas-more-btn")
+    ) {
       closeContextMenu();
     }
   });

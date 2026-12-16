@@ -173,7 +173,7 @@ function renderHomeView() {
       .map((t) => {
         const isCurrent = t.id === state.playback.track_id;
         return `
-          <div class="quick-card ${isCurrent && state.playback.is_playing ? "is-playing" : ""}" data-quick-play="${t.id}">
+          <div class="quick-card ${isCurrent && state.playback.is_playing ? "is-playing" : ""}" data-quick-play="${t.id}" data-ctx-track="${t.id}">
             <div class="quick-card-art">${coverOrPlaceholder(t.cover_url)}</div>
             <div class="quick-card-title">${escapeHtml(t.title)}</div>
             <button class="quick-card-play" data-quick-play="${t.id}">
@@ -230,7 +230,7 @@ function renderHomeView() {
         .map((t) => {
           const isCurrent = t.id === state.playback.track_id;
           return `
-            <div class="media-card ${isCurrent && state.playback.is_playing ? "is-playing" : ""}" data-card-play="${t.id}">
+            <div class="media-card ${isCurrent && state.playback.is_playing ? "is-playing" : ""}" data-card-play="${t.id}" data-ctx-track="${t.id}">
               <div class="card-art-wrap">
                 ${coverOrPlaceholder(t.cover_url)}
                 ${
@@ -238,6 +238,9 @@ function renderHomeView() {
                     ? `<span class="card-canvas-chip">${Icons.canvas}CANVAS</span>`
                     : ""
                 }
+                <button class="card-more-btn" data-card-menu="${t.id}" title="Opciones / Añadir a playlist">
+                  ${Icons.more}
+                </button>
                 <button class="card-play-fab" data-card-play="${t.id}">
                   ${isCurrent && state.playback.is_playing ? Icons.pause : Icons.play}
                 </button>
@@ -309,6 +312,63 @@ function renderHomeView() {
   `;
 }
 
+// Renders the "Escuchadas recientemente" quick-add panel at the bottom of a Playlist
+function renderPlaylistSuggestions(playlist) {
+  const inPlaylist = new Set(playlist.track_ids);
+  const candidates = state.library.tracks.filter((t) => !inPlaylist.has(t.id));
+  if (!candidates.length) return "";
+
+  const played = candidates
+    .filter((t) => (t.last_played_unix || 0) > 0)
+    .sort((a, b) => (b.last_played_unix || 0) - (a.last_played_unix || 0));
+
+  const picked = [...played.slice(0, 6)];
+  if (picked.length < 5) {
+    const pickedIds = new Set(picked.map((t) => t.id));
+    for (const t of candidates) {
+      if (picked.length >= 5) break;
+      if (!pickedIds.has(t.id)) {
+        picked.push(t);
+        pickedIds.add(t.id);
+      }
+    }
+  }
+
+  const hasPlayed = played.length > 0;
+  return `
+    <section class="playlist-suggestions">
+      <div class="playlist-suggestions-head">
+        <h3>${hasPlayed ? "Escuchadas recientemente" : "Sugeridas de tu biblioteca"}</h3>
+        <p>Agregá canciones a <b>${escapeHtml(playlist.name)}</b> con un solo clic.</p>
+      </div>
+      ${picked
+        .map(
+          (t) => `
+        <div class="suggestion-row" data-ctx-track="${t.id}">
+          <div class="track-thumb" style="width:42px;height:42px;cursor:pointer;" data-quick-play="${t.id}" title="Escuchar vista previa">
+            ${coverOrPlaceholder(t.cover_url)}
+          </div>
+          <div class="track-text" style="flex:1;min-width:0;">
+            <div class="track-title">${escapeHtml(t.title)}</div>
+            <div class="track-artist">${escapeHtml(t.artist)} · ${escapeHtml(t.album)}</div>
+          </div>
+          <span class="codec-badge ${codecClass(t.codec)} hide-narrow">${escapeHtml(t.codec)}</span>
+          <button
+            class="suggestion-add-btn"
+            data-quick-add-pl="${playlist.id}"
+            data-quick-add-track="${t.id}"
+          >
+            ${Icons.plus}
+            <span>Agregar</span>
+          </button>
+        </div>
+      `
+        )
+        .join("")}
+    </section>
+  `;
+}
+
 // ======================= SONGS / LIKED / PLAYLIST / ARTIST / ALBUM DETAIL =======================
 function renderCollectionView({ kicker, title, subtitle, coverUrl, isRound, isLikedHero, tracks, playlist = null }) {
   const totalDur = tracks.reduce((acc, t) => acc + (t.duration_secs || 0), 0);
@@ -352,6 +412,7 @@ function renderCollectionView({ kicker, title, subtitle, coverUrl, isRound, isLi
     </div>
 
     ${renderTrackTable(tracks, { showAlbum: kicker !== "Álbum", playlistId: playlist?.id || null })}
+    ${playlist ? renderPlaylistSuggestions(playlist) : ""}
   `;
 }
 
@@ -829,6 +890,7 @@ function bindMainViewEvents(container, callbacks) {
   // Quick cards & recent cards play
   container.querySelectorAll("[data-quick-play], [data-card-play]").forEach((el) => {
     el.addEventListener("click", (e) => {
+      if (e.target.closest("[data-card-menu]")) return;
       e.stopPropagation();
       const id = el.dataset.quickPlay || el.dataset.cardPlay;
       if (id === state.playback.track_id) {
@@ -837,6 +899,29 @@ function bindMainViewEvents(container, callbacks) {
         const queue = getFilteredTracks(state.library.tracks).map((t) => t.id);
         callbacks.playTrack(id, queue);
       }
+    });
+  });
+
+  // Right-click & hover `...` button on Home cards and Playlist suggestions
+  container.querySelectorAll("[data-ctx-track]").forEach((el) => {
+    el.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      callbacks.openTrackContextMenu(el.dataset.ctxTrack, e.clientX, e.clientY, null);
+    });
+  });
+  container.querySelectorAll("[data-card-menu]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const rect = btn.getBoundingClientRect();
+      callbacks.openTrackContextMenu(btn.dataset.cardMenu, rect.left - 190, rect.bottom + 4, null);
+    });
+  });
+
+  // Quick-add suggested recently played track straight into the open playlist
+  container.querySelectorAll("[data-quick-add-pl]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      callbacks.addTrackToPlaylist(btn.dataset.quickAddPl, btn.dataset.quickAddTrack);
     });
   });
 

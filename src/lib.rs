@@ -1052,14 +1052,26 @@ pub fn run() {
                 };
                 match event {
                     MediaControlEvent::Play => {
-                        if let Some(ref eng) = *st.engine.lock() {
-                            eng.play();
+                        let (playing, pos) = if let Some(ref eng) = *st.engine.lock() {
+                            let ok = eng.play();
+                            (ok, eng.snapshot().position_secs)
+                        } else {
+                            (false, 0.0)
+                        };
+                        if let Some(ref mut mc) = *st.media_controls.lock() {
+                            mc.update_playback(playing, pos);
                         }
                         st.emit_playback();
                     }
                     MediaControlEvent::Pause => {
-                        if let Some(ref eng) = *st.engine.lock() {
+                        let pos = if let Some(ref eng) = *st.engine.lock() {
                             eng.pause();
+                            eng.snapshot().position_secs
+                        } else {
+                            0.0
+                        };
+                        if let Some(ref mut mc) = *st.media_controls.lock() {
+                            mc.update_playback(false, pos);
                         }
                         st.emit_playback();
                     }
@@ -1072,9 +1084,25 @@ pub fn run() {
                     MediaControlEvent::Previous => {
                         st.previous_track();
                     }
+                    MediaControlEvent::SetPosition(pos) => {
+                        let target = pos.0.as_secs_f64();
+                        let playing = if let Some(ref eng) = *st.engine.lock() {
+                            eng.seek(target);
+                            eng.is_playing_fast()
+                        } else {
+                            false
+                        };
+                        if let Some(ref mut mc) = *st.media_controls.lock() {
+                            mc.update_playback(playing, target);
+                        }
+                        st.emit_playback();
+                    }
                     MediaControlEvent::Stop => {
                         if let Some(ref eng) = *st.engine.lock() {
                             eng.stop();
+                        }
+                        if let Some(ref mut mc) = *st.media_controls.lock() {
+                            mc.set_stopped();
                         }
                         st.emit_playback();
                     }
@@ -1084,10 +1112,12 @@ pub fn run() {
             *setup_state.media_controls.lock() = controls;
 
             // Low-overhead playback ticker (~12.5 fps while playing, sleeps quietly while paused)
+            // Also syncs Windows SMTC timeline every ~2s so apps like Mezcladora show live progress!
             let tick_state = Arc::downgrade(&setup_state);
             std::thread::Builder::new()
                 .name("play-any-ticker".to_string())
                 .spawn(move || {
+                    let mut ticks_since_smtc: u32 = 0;
                     loop {
                         std::thread::sleep(Duration::from_millis(80));
                         let Some(st) = tick_state.upgrade() else {
@@ -1099,7 +1129,16 @@ pub fn run() {
                             .as_ref()
                             .is_some_and(|e| e.is_playing_fast());
                         if playing {
-                            st.emit_playback();
+                            let status = st.emit_playback();
+                            ticks_since_smtc += 1;
+                            if ticks_since_smtc >= 25 {
+                                ticks_since_smtc = 0;
+                                if let Some(ref mut mc) = *st.media_controls.lock() {
+                                    mc.update_playback(true, status.position_secs);
+                                }
+                            }
+                        } else {
+                            ticks_since_smtc = 0;
                         }
                     }
                 })
