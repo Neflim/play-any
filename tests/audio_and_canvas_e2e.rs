@@ -1,6 +1,8 @@
 use play_any_lib::audio::dsp::AudioDsp;
 use play_any_lib::canvas::{VideoIndex, extract_youtube_id, probe_video, trim_canvas_clip};
-use play_any_lib::config::find_ffmpeg_binary;
+use play_any_lib::config::{
+    find_ffmpeg_binary, is_valid_ui_layout, is_valid_ui_palette, migrate_legacy_theme,
+};
 use play_any_lib::library::metadata::read_track_metadata;
 use play_any_lib::models::CanvasTrimRequest;
 use play_any_lib::updater::{is_newer_version, parse_semver};
@@ -93,6 +95,41 @@ fn verifies_updater_semver_comparison() {
     assert!(is_newer_version("0.9.9", "1.0.0"));
     assert!(!is_newer_version("0.2.0", "0.2.0"));
     assert!(!is_newer_version("0.3.0", "0.2.9"));
+}
+
+#[test]
+fn verifies_v05_layout_and_palette_migration() {
+    assert_eq!(migrate_legacy_theme("spotify"), ("spotify", "emerald"));
+    assert_eq!(migrate_legacy_theme("apple-glass"), ("apple-top", "crimson"));
+    assert_eq!(migrate_legacy_theme("tidal-hifi"), ("studio-deck", "oled-cyan"));
+    assert_eq!(migrate_legacy_theme("canvas-focus"), ("canvas-cinema", "emerald"));
+    assert_eq!(migrate_legacy_theme("vinyl-retro"), ("vinyl-retro", "amber-vinyl"));
+
+    for l in [
+        "spotify",
+        "apple-top",
+        "dock-floating",
+        "studio-deck",
+        "canvas-cinema",
+        "vinyl-retro",
+    ] {
+        assert!(is_valid_ui_layout(l));
+    }
+    assert!(!is_valid_ui_layout("nonexistent"));
+
+    for p in [
+        "emerald",
+        "crimson",
+        "oled-cyan",
+        "amber-vinyl",
+        "violet-neon",
+        "rose-gold",
+        "ocean-blue",
+        "adaptive",
+    ] {
+        assert!(is_valid_ui_palette(p));
+    }
+    assert!(!is_valid_ui_palette("nonexistent"));
 }
 
 #[test]

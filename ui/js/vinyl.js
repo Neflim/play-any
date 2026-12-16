@@ -225,7 +225,7 @@ export function renderVinylOverlay(overlayEl, callbacks) {
             <defs>
               <linearGradient id="vinylArcGrad" x1="0%" y1="100%" x2="100%" y2="0%">
                 <stop offset="0%" stop-color="var(--accent)" />
-                <stop offset="100%" stop-color="#fde047" />
+                <stop offset="100%" stop-color="var(--vinyl-arc-end, #fde047)" />
               </linearGradient>
             </defs>
             <path class="vinyl-arc-track" d="${ARC_PATH_D}" />

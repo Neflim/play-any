@@ -12,7 +12,8 @@ use crate::audio::engine::EngineInitOptions;
 use crate::audio::AudioEngine;
 use crate::canvas::{attach_canvas_direct, probe_video, trim_canvas_clip};
 use crate::config::{
-    AppConfig, detect_download_any, push_unique_dir, set_download_any_audio_format,
+    AppConfig, detect_download_any, is_valid_ui_layout, is_valid_ui_palette, push_unique_dir,
+    set_download_any_audio_format,
 };
 use crate::discord_rpc::DiscordRpc;
 use crate::downloader::run_quick_download;
@@ -1129,6 +1130,8 @@ fn update_preferences(
     sync_download_any_folder: Option<bool>,
     show_canvas_panel: Option<bool>,
     ui_theme: Option<String>,
+    ui_layout: Option<String>,
+    ui_palette: Option<String>,
     auto_check_updates: Option<bool>,
     minimize_to_tray: Option<bool>,
     discord_rpc_enabled: Option<bool>,
@@ -1160,6 +1163,16 @@ fn update_preferences(
             )
         {
             cfg.ui_theme = theme;
+        }
+        if let Some(layout) = ui_layout
+            && is_valid_ui_layout(&layout)
+        {
+            cfg.ui_layout = layout;
+        }
+        if let Some(palette) = ui_palette
+            && is_valid_ui_palette(&palette)
+        {
+            cfg.ui_palette = palette;
         }
         if let Some(v) = auto_check_updates {
             cfg.auto_check_updates = v;

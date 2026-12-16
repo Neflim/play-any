@@ -2,9 +2,18 @@
 
 Reproductor de música de escritorio en **Rust** + **Tauri v2**, diseñado para aprovechar al máximo **Opus** y **FLAC** e integrarse con [Download Any](https://github.com/Leaandroo/download-any) y controles multimedia de Windows (SMTC / Mezcladora).
 
-## Características principales (v0.4.0)
+## Características principales (v0.5.0)
 
-- **Modo Vinilo Retro (nuevo en v0.4.0)**:
+- **Estudio de Apariencia: 6 Diseños de UI reales × 8 Gamas de Colores (nuevo en v0.5.0)**:
+  - **6 arquitecturas reales intercambiables al instante** (accesibles desde *Configuración* o el ícono de paleta en la barra superior):
+    1. **Estudio Clásico**: 3 columnas flotantes y barra inferior estilo Spotify.
+    2. **Barra Superior**: sin barra lateral izquierda; navegación + chips de playlists arriba y reproductor cápsula translúcido abajo.
+    3. **Isla Flotante**: fondo atmosférico reactivo a la portada, rail flotante y reproductor cápsula suspendido.
+    4. **Mesa de Estudio**: reproductor Hi-Fi protagonista **arriba**, bordes precisos, fuentes monoespaciadas y filas compactas de alta densidad.
+    5. **Enfoque Canvas**: rail lateral compacto y panel derecho ancho para videos Canvas.
+    6. **Vinilo Retro**: tocadiscos pantalla completa al elegir canción y discos de vinilo que asoman detrás de las portadas al pasar el mouse.
+  - **8 gamas de colores independientes** combinables con cualquier diseño (*Spotify Verde, Apple Coral, Tidal OLED Cian, Ámbar Analógico, Amatista Synth, Rosa Sakura, Azul Zafiro* y **Camaleón**, que adapta toda la paleta dinámicamente a la portada de la canción que suena).
+- **Modo Vinilo Retro (v0.4.0)**:
   - Elegí **Vinilo Retro** en *Configuración → Estilo de interfaz* (o presioná el botón de vinilo / tecla `V` desde cualquier estilo): al seleccionar una canción se abre la pantalla completa de tocadiscos con todos los controles de reproducción.
   - **Disco vinilo giratorio con portada circular** a 33⅓ RPM con inercia realista al pausar/reanudar, surcos, brillo y brazo animado.
   - **Barra de progreso circular de punta a punta (270°)** con tiempo transcurrido y restante en los extremos.

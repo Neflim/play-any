@@ -21,8 +21,12 @@ pub struct AppConfig {
     pub sync_download_any_folder: bool,
     pub auto_match_canvas_by_id: bool,
     pub preferred_download_any_format: Option<String>,
-    /// UI visual preset: "spotify" | "apple-glass" | "tidal-hifi" | "canvas-focus"
+    /// Legacy v0.1–v0.4 combined visual theme (retained for automatic v0.5 migration)
     pub ui_theme: String,
+    /// Structural UI layout: "spotify" | "apple-top" | "dock-floating" | "studio-deck" | "canvas-cinema" | "vinyl-retro"
+    pub ui_layout: String,
+    /// Independent color palette: "emerald" | "crimson" | "oled-cyan" | "amber-vinyl" | "violet-neon" | "rose-gold" | "ocean-blue" | "adaptive"
+    pub ui_palette: String,
     pub auto_check_updates: bool,
     pub volume: f32,
     pub muted: bool,
@@ -64,6 +68,8 @@ impl Default for AppConfig {
             auto_match_canvas_by_id: true,
             preferred_download_any_format: None,
             ui_theme: "spotify".to_string(),
+            ui_layout: "spotify".to_string(),
+            ui_palette: "emerald".to_string(),
             auto_check_updates: true,
             volume: 0.72,
             muted: false,
@@ -99,6 +105,37 @@ pub fn push_unique_dir(list: &mut Vec<String>, dir: &str) {
     });
     if !exists {
         list.push(trimmed.to_string());
+    }
+}
+
+pub fn is_valid_ui_layout(layout: &str) -> bool {
+    matches!(
+        layout,
+        "spotify" | "apple-top" | "dock-floating" | "studio-deck" | "canvas-cinema" | "vinyl-retro"
+    )
+}
+
+pub fn is_valid_ui_palette(palette: &str) -> bool {
+    matches!(
+        palette,
+        "emerald"
+            | "crimson"
+            | "oled-cyan"
+            | "amber-vinyl"
+            | "violet-neon"
+            | "rose-gold"
+            | "ocean-blue"
+            | "adaptive"
+    )
+}
+
+pub fn migrate_legacy_theme(legacy_theme: &str) -> (&'static str, &'static str) {
+    match legacy_theme {
+        "apple-glass" => ("apple-top", "crimson"),
+        "tidal-hifi" => ("studio-deck", "oled-cyan"),
+        "canvas-focus" => ("canvas-cinema", "emerald"),
+        "vinyl-retro" => ("vinyl-retro", "amber-vinyl"),
+        _ => ("spotify", "emerald"),
     }
 }
 
@@ -138,10 +175,26 @@ impl AppConfig {
 
     pub fn load() -> Self {
         let path = Self::config_path();
-        let mut cfg = match fs::read_to_string(&path) {
-            Ok(content) => serde_json::from_str::<Self>(&content).unwrap_or_default(),
-            Err(_) => Self::default(),
-        };
+        let raw_content = fs::read_to_string(&path).ok();
+        let mut cfg = raw_content
+            .as_deref()
+            .and_then(|content| serde_json::from_str::<Self>(content).ok())
+            .unwrap_or_default();
+
+        // Seamless v0.4 -> v0.5 migration when older config.json only had `ui_theme`
+        if let Some(raw_json) = raw_content
+            .as_deref()
+            .and_then(|c| serde_json::from_str::<serde_json::Value>(c).ok())
+        {
+            let has_layout = raw_json.get("ui_layout").is_some();
+            let has_palette = raw_json.get("ui_palette").is_some();
+            if !has_layout && !has_palette {
+                let (migrated_layout, migrated_palette) =
+                    migrate_legacy_theme(&cfg.ui_theme);
+                cfg.ui_layout = migrated_layout.to_string();
+                cfg.ui_palette = migrated_palette.to_string();
+            }
+        }
 
         let da = detect_download_any();
         if cfg.sync_download_any_folder
@@ -157,11 +210,11 @@ impl AppConfig {
             let _ = set_download_any_audio_format(pref);
         }
 
-        if !matches!(
-            cfg.ui_theme.as_str(),
-            "spotify" | "apple-glass" | "tidal-hifi" | "canvas-focus" | "vinyl-retro"
-        ) {
-            cfg.ui_theme = "spotify".to_string();
+        if !is_valid_ui_layout(&cfg.ui_layout) {
+            cfg.ui_layout = "spotify".to_string();
+        }
+        if !is_valid_ui_palette(&cfg.ui_palette) {
+            cfg.ui_palette = "emerald".to_string();
         }
         cfg.volume = cfg.volume.clamp(0.0, 1.0);
         cfg.crossfade_secs = cfg.crossfade_secs.min(8);

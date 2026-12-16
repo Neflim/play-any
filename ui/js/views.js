@@ -1,5 +1,10 @@
 import { Icons, eqBarsHtml } from "./icons.js";
 import {
+  renderLayoutCardsHtml,
+  renderPaletteCardsHtml,
+  bindAppearanceEvents,
+} from "./appearance.js";
+import {
   state,
   getTrack,
   mediaUrl,
@@ -760,49 +765,6 @@ function renderAlbumsView() {
 }
 
 // ======================= SETTINGS VIEW =======================
-const UI_THEMES = [
-  {
-    id: "spotify",
-    name: "Spotify Dark",
-    desc: "Paneles flotantes oscuros y acento verde clásico",
-    bg: "#121214",
-    accent: "#1ed760",
-    bar: "#242428",
-  },
-  {
-    id: "apple-glass",
-    name: "Apple Glass",
-    desc: "Cristal translúcido suave con acento rojo coral",
-    bg: "linear-gradient(135deg,#181b28,#10121c)",
-    accent: "#fa2d48",
-    bar: "rgba(255,255,255,0.16)",
-  },
-  {
-    id: "tidal-hifi",
-    name: "Tidal Hi-Fi",
-    desc: "Negro puro OLED con detalles cian audiófilos",
-    bg: "#000000",
-    accent: "#00e5ff",
-    bar: "#151922",
-  },
-  {
-    id: "canvas-focus",
-    name: "Enfoque Canvas",
-    desc: "Barra izquierda compacta y Canvas ancho protagonista",
-    bg: "#0e1114",
-    accent: "#1ed760",
-    bar: "#1e2724",
-  },
-  {
-    id: "vinyl-retro",
-    name: "Vinilo Retro",
-    desc: "Estética cálida analógica · al elegir tema abre el disco giratorio",
-    bg: "linear-gradient(135deg,#1b1510,#0d0a08)",
-    accent: "#f59e0b",
-    bar: "#2c2218",
-  },
-];
-
 function renderSettingsView() {
   const lib = state.library;
   const cfg = state.config;
@@ -867,7 +829,7 @@ function renderSettingsView() {
         <div class="spec-grid">
           <div class="spec-item">
             <div class="spec-label">Versión instalada</div>
-            <div class="spec-val">v${escapeHtml(lib.app_version || "0.3.0")}</div>
+            <div class="spec-val">v${escapeHtml(lib.app_version || "0.5.0")}</div>
           </div>
           <div class="spec-item">
             <div class="spec-label">Estado</div>
@@ -939,28 +901,22 @@ function renderSettingsView() {
         </div>
       </div>
 
-      <!-- ESTILOS DE INTERFAZ -->
-      <div class="settings-card">
-        <h3>${Icons.palette} Estilo de interfaz</h3>
+      <!-- DISEÑOS DE INTERFAZ (ARQUITECTURA REAL) -->
+      <div class="settings-card settings-card-wide">
+        <h3>${Icons.sparkles} Diseño de interfaz (Layouts)</h3>
         <p class="settings-desc">
-          Probá distintos estilos visuales en tiempo real (en v0.5 separaremos gamas de colores y layouts completamente independientes).
+          Cada diseño cambia la distribución real de Play Any: navegación superior, reproductor arriba tipo estudio, isla flotante, Canvas protagonista o tocadiscos Vinilo. También podés cambiar esto desde el ícono de paleta arriba en cualquier pantalla.
         </p>
+        ${renderLayoutCardsHtml(cfg.ui_layout || "spotify")}
+      </div>
 
-        <div class="theme-grid">
-          ${UI_THEMES.map(
-            (th) => `
-            <button class="theme-card ${cfg.ui_theme === th.id ? "active" : ""}" data-select-theme="${th.id}">
-              <div class="theme-preview" style="background:${th.bg};">
-                <span class="theme-swatch-dot" style="background:${th.accent};"></span>
-                <span style="flex:1;height:10px;border-radius:4px;background:${th.bar};"></span>
-                <span style="width:22px;height:22px;border-radius:5px;background:${th.bar};border:1px solid ${th.accent}55;"></span>
-              </div>
-              <div class="theme-name">${th.name}</div>
-              <div class="theme-desc">${th.desc}</div>
-            </button>
-          `
-          ).join("")}
-        </div>
+      <!-- GAMA DE COLORES (INDEPENDIENTE DEL LAYOUT) -->
+      <div class="settings-card settings-card-wide">
+        <h3>${Icons.palette} Gama de colores</h3>
+        <p class="settings-desc">
+          Combiná cualquier paleta de colores con el diseño de interfaz que prefieras. Activá <b>Camaleón (Portada)</b> para que toda la app tome los colores de la canción actual.
+        </p>
+        ${renderPaletteCardsHtml(cfg.ui_palette || "emerald")}
       </div>
 
       <!-- INTEGRACION DOWNLOAD ANY -->
@@ -1213,7 +1169,7 @@ function bindMainViewEvents(container, callbacks) {
       }
 
       if (trackId === state.playback.track_id) {
-        if (state.config.ui_theme === "vinyl-retro" && !state.vinylMode) {
+        if (state.config.ui_layout === "vinyl-retro" && !state.vinylMode) {
           if (!state.playback.is_playing) callbacks.togglePlayPause();
           callbacks.toggleVinylMode(true);
           return;
@@ -1425,9 +1381,7 @@ function bindMainViewEvents(container, callbacks) {
   container.querySelector("#toggle-minimize-tray")?.addEventListener("click", () => {
     callbacks.updatePreferences({ minimize_to_tray: !state.config.minimize_to_tray });
   });
-  container.querySelectorAll("[data-select-theme]").forEach((btn) => {
-    btn.addEventListener("click", () => callbacks.selectTheme(btn.dataset.selectTheme));
-  });
+  bindAppearanceEvents(container, callbacks);
   container.querySelector("#settings-check-updates")?.addEventListener("click", () => callbacks.checkUpdates(false));
   container.querySelector("#settings-install-update")?.addEventListener("click", () => callbacks.installUpdate());
   container.querySelector("#settings-open-release")?.addEventListener("click", () => {

@@ -63,12 +63,73 @@ export function updateAmbientFromCover(coverRelUrl) {
   img.src = mediaUrl(coverRelUrl);
 }
 
+function rgbToHsl(r, g, b) {
+  r /= 255;
+  g /= 255;
+  b /= 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+  else if (max === g) h = (b - r) / d + 2;
+  else h = (r - g) / d + 4;
+  return [h * 60, s, l];
+}
+
+function hslToRgb(h, s, l) {
+  h = ((h % 360) + 360) % 360;
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = l - c / 2;
+  let r = 0, g = 0, b = 0;
+  if (h < 60) [r, g, b] = [c, x, 0];
+  else if (h < 120) [r, g, b] = [x, c, 0];
+  else if (h < 180) [r, g, b] = [0, c, x];
+  else if (h < 240) [r, g, b] = [0, x, c];
+  else if (h < 300) [r, g, b] = [x, 0, c];
+  else [r, g, b] = [c, 0, x];
+  return [
+    Math.round((r + m) * 255),
+    Math.round((g + m) * 255),
+    Math.round((b + m) * 255),
+  ];
+}
+
 function applyAmbient([r, g, b]) {
   state.accentRgb = [r, g, b];
   const root = document.documentElement.style;
   root.setProperty("--ambient-r", String(r));
   root.setProperty("--ambient-g", String(g));
   root.setProperty("--ambient-b", String(b));
+
+  // Build harmonious high-contrast dynamic palette tokens for "Camaleón (Portada)"
+  const [h, s, l] = rgbToHsl(r, g, b);
+  const isMono = s < 0.08;
+  const accS = isMono ? 0.1 : Math.min(0.9, Math.max(0.58, s * 1.15));
+  const accL = isMono ? 0.76 : Math.min(0.66, Math.max(0.54, l));
+  const [ar, ag, ab] = hslToRgb(h, accS, accL);
+  const [hr, hg, hb] = hslToRgb(h, accS, Math.min(0.78, accL + 0.08));
+  const [sr, sg, sb] = hslToRgb(h + 28, accS, Math.min(0.76, accL + 0.08));
+  const lum = (0.299 * ar + 0.587 * ag + 0.114 * ab) / 255;
+
+  const bgS = isMono ? 4 : Math.round(Math.min(30, s * 46));
+  const hRound = Math.round(h);
+  root.setProperty("--dyn-accent", `rgb(${ar}, ${ag}, ${ab})`);
+  root.setProperty("--dyn-accent-hover", `rgb(${hr}, ${hg}, ${hb})`);
+  root.setProperty("--dyn-accent-dim", `rgba(${ar}, ${ag}, ${ab}, 0.17)`);
+  root.setProperty("--dyn-on-accent", lum > 0.46 ? "#07090b" : "#ffffff");
+  root.setProperty("--dyn-bg-root", `hsl(${hRound}, ${bgS}%, 4%)`);
+  root.setProperty("--dyn-bg-panel", `hsl(${hRound}, ${bgS}%, 8.5%)`);
+  root.setProperty("--dyn-bg-elevated", `hsl(${hRound}, ${bgS}%, 12.5%)`);
+  root.setProperty(
+    "--dyn-brand-grad",
+    `linear-gradient(135deg, rgb(${ar}, ${ag}, ${ab}) 0%, rgb(${sr}, ${sg}, ${sb}) 100%)`
+  );
+  root.setProperty("--dyn-arc-end", `rgb(${sr}, ${sg}, ${sb})`);
 }
 
 function isGifUrl(url) {
@@ -98,7 +159,7 @@ export function renderNowPlayingCanvas(container, callbacks, force = false) {
     state.playback.queue[nextIdx] ? getTrack(state.playback.queue[nextIdx]) : null;
 
   const renderKey = track
-    ? `${track.id}|${track.canvas_url || ""}|${track.liked}|${track.title}|${track.artist}|${nextTrack?.id || ""}|${state.config.ui_theme}`
+    ? `${track.id}|${track.canvas_url || ""}|${track.liked}|${track.title}|${track.artist}|${nextTrack?.id || ""}|${state.config.ui_layout}`
     : "EMPTY";
 
   if (!force && renderKey === lastRenderedCanvasKey) {
@@ -124,7 +185,7 @@ export function renderNowPlayingCanvas(container, callbacks, force = false) {
   const canvasSrc = mediaUrl(track.canvas_url);
   const hasCanvas = Boolean(canvasSrc);
   const canvasIsGif = hasCanvas && isGifUrl(track.canvas_path || track.canvas_url);
-  const isVinylTheme = state.config.ui_theme === "vinyl-retro";
+  const isVinylTheme = state.config.ui_layout === "vinyl-retro";
 
   let mediaLayer = "";
   if (isVinylTheme && !hasCanvas) {

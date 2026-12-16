@@ -39,6 +39,10 @@ import {
   renderVinylOverlay,
   invalidateVinylCache,
 } from "./vinyl.js";
+import {
+  openAppearanceModal,
+  renderAppearanceModal,
+} from "./appearance.js";
 
 const tauriCore = window.__TAURI__?.core;
 const tauriEvent = window.__TAURI__?.event;
@@ -77,6 +81,7 @@ function mountStaticIcons() {
   document.getElementById("search-icon-slot").innerHTML = Icons.search;
   document.getElementById("search-clear").innerHTML = Icons.close;
   document.getElementById("btn-quick-download").innerHTML = `${Icons.download}<span>Descargar</span>`;
+  document.getElementById("btn-appearance").innerHTML = Icons.palette;
   document.getElementById("btn-add-folder").innerHTML = `${Icons.folder}<span>+ Carpeta</span>`;
   document.getElementById("btn-rescan").innerHTML = Icons.refresh;
   document.getElementById("btn-close-right").innerHTML = Icons.close;
@@ -100,11 +105,30 @@ function mountStaticIcons() {
   });
 }
 
-function applyTheme(themeName) {
-  const valid = ["spotify", "apple-glass", "tidal-hifi", "canvas-focus", "vinyl-retro"].includes(themeName)
-    ? themeName
-    : "spotify";
-  document.documentElement.setAttribute("data-theme", valid);
+const VALID_LAYOUTS = [
+  "spotify",
+  "apple-top",
+  "dock-floating",
+  "studio-deck",
+  "canvas-cinema",
+  "vinyl-retro",
+];
+const VALID_PALETTES = [
+  "emerald",
+  "crimson",
+  "oled-cyan",
+  "amber-vinyl",
+  "violet-neon",
+  "rose-gold",
+  "ocean-blue",
+  "adaptive",
+];
+
+function applyAppearance(layoutName, paletteName) {
+  const layout = VALID_LAYOUTS.includes(layoutName) ? layoutName : "spotify";
+  const palette = VALID_PALETTES.includes(paletteName) ? paletteName : "emerald";
+  document.documentElement.setAttribute("data-layout", layout);
+  document.documentElement.setAttribute("data-palette", palette);
 }
 
 function updateTopbarIndicators() {
@@ -611,8 +635,8 @@ const callbacks = {
         queueIds: queueIds && queueIds.length ? queueIds : null,
       });
       applyPlaybackUpdate(status);
-      // In Vinilo Retro UI mode, picking a song expands straight into the big Vinyl Player!
-      if (state.config.ui_theme === "vinyl-retro" && !state.miniPlayer && !state.vinylMode) {
+      // In Vinilo Retro UI layout, picking a song expands straight into the big Vinyl Player!
+      if (state.config.ui_layout === "vinyl-retro" && !state.miniPlayer && !state.vinylMode) {
         callbacks.toggleVinylMode(true);
       }
     } catch (e) {
@@ -974,9 +998,24 @@ const callbacks = {
     }
   },
 
-  async selectTheme(themeName) {
-    applyTheme(themeName);
-    await callbacks.updatePreferences({ ui_theme: themeName });
+  async setUiLayout(layoutName) {
+    applyAppearance(layoutName, state.config.ui_palette);
+    await callbacks.updatePreferences({ ui_layout: layoutName });
+    if (document.getElementById("modal-appearance")?.classList.contains("open")) {
+      renderAppearanceModal(callbacks);
+    }
+  },
+
+  async setUiPalette(paletteName) {
+    applyAppearance(state.config.ui_layout, paletteName);
+    await callbacks.updatePreferences({ ui_palette: paletteName });
+    if (document.getElementById("modal-appearance")?.classList.contains("open")) {
+      renderAppearanceModal(callbacks);
+    }
+  },
+
+  openAppearance() {
+    openAppearanceModal(callbacks);
   },
 
   async checkUpdates(silent = false) {
@@ -1039,6 +1078,8 @@ const callbacks = {
       syncDownloadAnyFolder: partial.sync_download_any_folder ?? null,
       showCanvasPanel: partial.show_canvas_panel ?? null,
       uiTheme: partial.ui_theme ?? null,
+      uiLayout: partial.ui_layout ?? null,
+      uiPalette: partial.ui_palette ?? null,
       autoCheckUpdates: partial.auto_check_updates ?? null,
       minimizeToTray: partial.minimize_to_tray ?? null,
       discordRpcEnabled: partial.discord_rpc_enabled ?? null,
@@ -1169,6 +1210,9 @@ function bindShellEvents() {
   document.getElementById("btn-quick-download").addEventListener("click", () => {
     callbacks.openQuickDownload();
   });
+  document.getElementById("btn-appearance").addEventListener("click", () => {
+    callbacks.openAppearance();
+  });
   document.getElementById("btn-add-folder").addEventListener("click", () => callbacks.addFolder());
   document.getElementById("btn-rescan").addEventListener("click", () => callbacks.rescanLibrary());
   document.getElementById("btn-new-playlist").addEventListener("click", () => openPlaylistModal(null));
@@ -1207,7 +1251,7 @@ function bindShellEvents() {
   });
   document.getElementById("player-cover").addEventListener("click", () => {
     if (!getCurrentTrack()) return;
-    if (state.config.ui_theme === "vinyl-retro") callbacks.toggleVinylMode(true);
+    if (state.config.ui_layout === "vinyl-retro") callbacks.toggleVinylMode(true);
     else callbacks.toggleCinema(true);
   });
   document.getElementById("player-artist").addEventListener("click", (e) => {
@@ -1223,20 +1267,23 @@ function bindShellEvents() {
     const t = getCurrentTrack();
     if (!t) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    openPlaylistPickerMenu(t.id, rect.left, rect.top - 220);
+    const y = rect.top < 240 ? rect.bottom + 8 : rect.top - 220;
+    openPlaylistPickerMenu(t.id, rect.left, y);
   });
   document.getElementById("player-more").addEventListener("click", (e) => {
     e.stopPropagation();
     const t = getCurrentTrack();
     if (!t) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    openTrackContextMenu(t.id, rect.left, rect.top - 340, null);
+    const y = rect.top < 360 ? rect.bottom + 8 : rect.top - 340;
+    openTrackContextMenu(t.id, rect.left, y, null);
   });
   document.getElementById("player-left").addEventListener("contextmenu", (e) => {
     const t = getCurrentTrack();
     if (!t) return;
     e.preventDefault();
-    openTrackContextMenu(t.id, e.clientX, e.clientY - 260, null);
+    const y = e.clientY < 320 ? e.clientY + 8 : e.clientY - 260;
+    openTrackContextMenu(t.id, e.clientX, y, null);
   });
 
   document.getElementById("btn-play").addEventListener("click", (e) => {
@@ -1499,7 +1546,7 @@ async function boot() {
     state.playback = pb;
     state.lastPlaybackSeq = pb.seq || 0;
     state.rightDrawerMode = cfg.show_canvas_panel ? "canvas" : "hidden";
-    applyTheme(cfg.ui_theme);
+    applyAppearance(cfg.ui_layout, cfg.ui_palette);
 
     await bindTauriEvents();
     renderAll(true);

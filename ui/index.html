@@ -97,6 +97,7 @@
           <div class="topbar-actions">
             <button id="btn-update-pill" class="update-pill" style="display:none;" title="Nueva versión disponible"></button>
             <button id="btn-quick-download" class="btn-ghost" style="display:none;" title="Descargar canción usando Download Any"></button>
+            <button id="btn-appearance" class="round-btn" title="Estudio de Apariencia (Diseños y Colores)"></button>
             <button id="btn-add-folder" class="btn-ghost" title="Agregar carpeta de música"></button>
             <button id="btn-rescan" class="round-btn" title="Re-escanear biblioteca"></button>
           </div>
@@ -176,6 +177,20 @@
 
   <!-- FULLSCREEN CINEMA CANVAS OVERLAY -->
   <div id="cinema-overlay" class="cinema-overlay"></div>
+
+  <!-- MODAL: APPEARANCE STUDIO (LAYOUTS + COLOR PALETTES) -->
+  <div id="modal-appearance" class="modal-backdrop">
+    <div class="modal-card" style="max-width: 780px;">
+      <div class="modal-head">
+        <h3>Estudio de Apariencia · Diseños y Colores</h3>
+        <button class="icon-btn-sm modal-close" data-close="modal-appearance"></button>
+      </div>
+      <div class="modal-body" id="modal-appearance-body"></div>
+      <div class="modal-foot">
+        <button class="btn-primary modal-close" data-close="modal-appearance">Listo</button>
+      </div>
+    </div>
+  </div>
 
   <!-- MODAL: AUDIO STUDIO (10-BAND EQ, LOUDNESS, CROSSFADE) -->
   <div id="modal-eq" class="modal-backdrop">

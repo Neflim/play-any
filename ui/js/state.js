@@ -15,7 +15,7 @@ export const state = {
     ffmpeg_path: null,
     ytdlp_available: false,
     media_base_url: "http://media.localhost",
-    app_version: "0.4.0",
+    app_version: "0.5.0",
   },
   config: {
     folders: [],
@@ -23,6 +23,8 @@ export const state = {
     auto_match_canvas_by_id: true,
     preferred_download_any_format: null,
     ui_theme: "spotify",
+    ui_layout: "spotify",
+    ui_palette: "emerald",
     auto_check_updates: true,
     volume: 0.72,
     muted: false,
