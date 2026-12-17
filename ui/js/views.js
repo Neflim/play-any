@@ -829,7 +829,7 @@ function renderSettingsView() {
         <div class="spec-grid">
           <div class="spec-item">
             <div class="spec-label">Versión instalada</div>
-            <div class="spec-val">v${escapeHtml(lib.app_version || "1.0.2")}</div>
+            <div class="spec-val">v${escapeHtml(lib.app_version || "1.0.3")}</div>
           </div>
           <div class="spec-item">
             <div class="spec-label">Estado</div>
@@ -1114,8 +1114,12 @@ export function renderMainView(container, callbacks) {
     html = renderSettingsView();
   }
 
+  const prevScrollTop = container.scrollTop;
   container.innerHTML = html;
   bindMainViewEvents(container, callbacks);
+  if (prevScrollTop > 0) {
+    container.scrollTop = prevScrollTop;
+  }
 }
 
 function bindMainViewEvents(container, callbacks) {

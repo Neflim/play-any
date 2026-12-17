@@ -156,6 +156,7 @@ let pickerState = {
   query: "",
   fmt: "ALL",
   selected: new Set(),
+  lastClickedId: null,
 };
 
 export function openMultiAddModal(playlistId, callbacks) {
@@ -164,18 +165,45 @@ export function openMultiAddModal(playlistId, callbacks) {
     query: "",
     fmt: "ALL",
     selected: new Set(),
+    lastClickedId: null,
   };
   document.getElementById("modal-multi-add").classList.add("open");
   renderMultiAddModal(callbacks);
 }
 
-function renderMultiAddModal(callbacks) {
+function updateMultiAddSelectionUi(body, foot) {
+  const countEl = body.querySelector("#mp-selected-count");
+  if (countEl) countEl.textContent = String(pickerState.selected.size);
+
+  body.querySelectorAll("[data-mp-track]").forEach((row) => {
+    const checked = pickerState.selected.has(row.dataset.mpTrack);
+    row.classList.toggle("checked", checked);
+    const box = row.querySelector(".select-check");
+    if (box) {
+      box.classList.toggle("checked", checked);
+      box.innerHTML = checked ? Icons.check : "";
+    }
+  });
+
+  const confirmBtn = foot.querySelector("#mp-confirm-btn");
+  if (confirmBtn) {
+    const n = pickerState.selected.size;
+    confirmBtn.disabled = n === 0;
+    const labelSpan = confirmBtn.querySelector("span");
+    if (labelSpan) {
+      labelSpan.textContent = `Agregar ${n} ${n === 1 ? "canción" : "canciones"}`;
+    }
+  }
+}
+
+function renderMultiAddModal(callbacks, preserveScroll = false) {
   const pl = state.library.playlists.find((p) => p.id === pickerState.playlistId);
   if (!pl) return;
   document.getElementById("modal-multi-add-title").textContent = `Agregar canciones a "${pl.name}"`;
 
   const body = document.getElementById("modal-multi-add-body");
   const foot = document.getElementById("modal-multi-add-foot");
+  const prevScroll = preserveScroll ? body.querySelector(".picker-list")?.scrollTop || 0 : 0;
 
   const already = new Set(pl.track_ids);
   let candidates = state.library.tracks.filter((t) => !already.has(t.id));
@@ -190,6 +218,7 @@ function renderMultiAddModal(callbacks) {
         t.album.toLowerCase().includes(q)
     );
   }
+  const candidateIds = candidates.map((t) => t.id);
 
   body.innerHTML = `
     <div style="display:flex;gap:8px;align-items:center;">
@@ -207,7 +236,7 @@ function renderMultiAddModal(callbacks) {
     </div>
 
     <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--text-secondary);">
-      <span>${candidates.length} disponibles · <b>${pickerState.selected.size}</b> seleccionadas</span>
+      <span>${candidates.length} disponibles · <b id="mp-selected-count">${pickerState.selected.size}</b> seleccionadas</span>
       <div style="display:flex;gap:8px;">
         <button class="section-link" id="mp-select-all">Seleccionar visibles</button>
         <button class="section-link" id="mp-clear-all">Limpiar</button>
@@ -240,6 +269,11 @@ function renderMultiAddModal(callbacks) {
     </div>
   `;
 
+  if (preserveScroll && prevScroll > 0) {
+    const listEl = body.querySelector(".picker-list");
+    if (listEl) listEl.scrollTop = prevScroll;
+  }
+
   foot.innerHTML = `
     <button class="btn-secondary modal-close" data-close="modal-multi-add">Cancelar</button>
     <button class="btn-primary" id="mp-confirm-btn" ${pickerState.selected.size === 0 ? "disabled" : ""}>
@@ -252,7 +286,7 @@ function renderMultiAddModal(callbacks) {
   searchIn?.addEventListener("input", () => {
     const pos = searchIn.selectionStart;
     pickerState.query = searchIn.value;
-    renderMultiAddModal(callbacks);
+    renderMultiAddModal(callbacks, false);
     const nextIn = document.getElementById("multi-picker-search");
     if (nextIn) {
       nextIn.focus();
@@ -263,26 +297,39 @@ function renderMultiAddModal(callbacks) {
   body.querySelectorAll("[data-mp-fmt]").forEach((btn) => {
     btn.addEventListener("click", () => {
       pickerState.fmt = btn.dataset.mpFmt;
-      renderMultiAddModal(callbacks);
+      renderMultiAddModal(callbacks, false);
     });
   });
 
+  // In-place bulk select/clear — never rebuilds DOM or resets scroll position!
   body.querySelector("#mp-select-all")?.addEventListener("click", () => {
-    for (const t of candidates) pickerState.selected.add(t.id);
-    renderMultiAddModal(callbacks);
+    for (const id of candidateIds) pickerState.selected.add(id);
+    updateMultiAddSelectionUi(body, foot);
   });
 
   body.querySelector("#mp-clear-all")?.addEventListener("click", () => {
     pickerState.selected.clear();
-    renderMultiAddModal(callbacks);
+    pickerState.lastClickedId = null;
+    updateMultiAddSelectionUi(body, foot);
   });
 
+  // In-place single & Shift+Click range selection — preserves exact scroll position!
   body.querySelectorAll("[data-mp-track]").forEach((row) => {
-    row.addEventListener("click", () => {
+    row.addEventListener("click", (e) => {
       const id = row.dataset.mpTrack;
-      if (pickerState.selected.has(id)) pickerState.selected.delete(id);
-      else pickerState.selected.add(id);
-      renderMultiAddModal(callbacks);
+      if (e.shiftKey && pickerState.lastClickedId && candidateIds.includes(pickerState.lastClickedId)) {
+        const a = candidateIds.indexOf(pickerState.lastClickedId);
+        const b = candidateIds.indexOf(id);
+        const [start, end] = a < b ? [a, b] : [b, a];
+        for (let i = start; i <= end; i++) {
+          pickerState.selected.add(candidateIds[i]);
+        }
+      } else {
+        if (pickerState.selected.has(id)) pickerState.selected.delete(id);
+        else pickerState.selected.add(id);
+        pickerState.lastClickedId = id;
+      }
+      updateMultiAddSelectionUi(body, foot);
     });
   });
 

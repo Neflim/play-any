@@ -181,6 +181,8 @@ function renderSidebar() {
 
   const likedCount = lib.tracks.filter((t) => t.liked).length;
   const plContainer = document.getElementById("sidebar-playlists");
+  const prevPlScrollTop = plContainer.scrollTop;
+  const prevPlScrollLeft = plContainer.scrollLeft;
 
   const playlistsHtml = lib.playlists
     .map((pl) => {
@@ -216,6 +218,8 @@ function renderSidebar() {
   plContainer.querySelectorAll("[data-open-playlist]").forEach((btn) => {
     btn.addEventListener("click", () => callbacks.navigateTo("playlist", btn.dataset.openPlaylist));
   });
+  plContainer.scrollTop = prevPlScrollTop;
+  plContainer.scrollLeft = prevPlScrollLeft;
 
   document.getElementById("btn-back").disabled = !canGoBack();
   document.getElementById("btn-forward").disabled = !canGoForward();
@@ -239,7 +243,9 @@ function renderRightPanel(forceCanvas = false) {
   if (mode === "canvas") {
     renderNowPlayingCanvas(body, callbacks, forceCanvas);
   } else if (mode === "queue") {
+    const prevQueueScroll = body.scrollTop;
     renderQueuePanel(body, callbacks);
+    body.scrollTop = prevQueueScroll;
   }
 }
 
@@ -610,6 +616,9 @@ const callbacks = {
   },
 
   handleTrackSelect(trackId, visibleIds, { shiftKey }) {
+    const checkboxesAlreadyShown =
+      state.selectMode || document.querySelector("#main-scroll [data-select-box]") !== null;
+
     if (shiftKey && state.lastSelectedId && visibleIds.includes(state.lastSelectedId)) {
       const a = visibleIds.indexOf(state.lastSelectedId);
       const b = visibleIds.indexOf(trackId);
@@ -625,8 +634,24 @@ const callbacks = {
       }
       state.lastSelectedId = trackId;
     }
+
+    const shouldStillShowCheckboxes = state.selectMode || state.selectedTrackIds.size > 0;
     renderSelectionBar();
-    renderMainView(document.getElementById("main-scroll"), callbacks);
+
+    if (checkboxesAlreadyShown && shouldStillShowCheckboxes) {
+      // Update checkboxes & row highlights in place — zero DOM rebuild, zero scroll jump!
+      document.querySelectorAll("#main-scroll [data-track-row]").forEach((row) => {
+        const isSel = state.selectedTrackIds.has(row.dataset.trackRow);
+        row.classList.toggle("selected", isSel);
+        const box = row.querySelector("[data-select-box]");
+        if (box) {
+          box.classList.toggle("checked", isSel);
+          box.innerHTML = isSel ? Icons.check : "";
+        }
+      });
+    } else {
+      renderMainView(document.getElementById("main-scroll"), callbacks);
+    }
   },
 
   async playTrack(trackId, queueIds) {
