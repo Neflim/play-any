@@ -744,7 +744,7 @@
     if (events) {
       events.listen("tray-menu-refresh", () => loadData(false));
       events.listen("playback-tick", (ev) => {
-        if (!lastData || mode !== "player") return;
+        if (document.hidden || !lastData || mode !== "player") return;
         const p = ev.payload;
         if (!p) return;
         const trackChanged = (lastData.current_track?.id || null) !== (p.track_id || null);

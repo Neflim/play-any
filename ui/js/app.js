@@ -38,6 +38,7 @@ import {
 import {
   renderVinylOverlay,
   invalidateVinylCache,
+  syncVinylPowerState,
 } from "./vinyl.js";
 import {
   openAppearanceModal,
@@ -742,6 +743,7 @@ const callbacks = {
     } else {
       renderAll(true);
     }
+    updatePowerState();
   },
 
   openEqModal() {
@@ -1102,6 +1104,37 @@ const callbacks = {
   },
 };
 
+// ======================= Background / Gaming Power-Saver =======================
+let windowFocused = true;
+
+function updatePowerState() {
+  // Keep Mini-Player alive while visible; otherwise freeze animations/video when unfocused or hidden
+  const shouldIdle = document.hidden || (!windowFocused && !state.miniPlayer);
+  if (state.bgIdle === shouldIdle) return;
+  state.bgIdle = shouldIdle;
+  document.body.classList.toggle("bg-idle", shouldIdle);
+  syncCanvasVideoPlayback();
+  syncVinylPowerState();
+  if (!shouldIdle) {
+    updatePlayerBar();
+    if (state.vinylMode) renderVinylOverlay(document.getElementById("vinyl-overlay"), callbacks);
+    if (state.fullscreenCanvas) renderCinemaOverlay(document.getElementById("cinema-overlay"), callbacks);
+    if (state.miniPlayer) renderMiniPlayer(callbacks);
+  }
+}
+
+function bindPowerSavingListeners() {
+  document.addEventListener("visibilitychange", updatePowerState);
+  window.addEventListener("blur", () => {
+    windowFocused = false;
+    updatePowerState();
+  });
+  window.addEventListener("focus", () => {
+    windowFocused = true;
+    updatePowerState();
+  });
+}
+
 // ======================= Playback State Sync =======================
 let lastTrackIdForAmbient = null;
 
@@ -1116,9 +1149,14 @@ function applyPlaybackUpdate(status) {
 
   const prevTrackId = state.playback.track_id;
   const prevPlaying = state.playback.is_playing;
-  // Lightweight playback ticks omit the full queue array to avoid cloning/serializing it every 120ms
+  // Lightweight playback ticks omit the full queue array to avoid cloning/serializing it every tick
   const mergedQueue = Array.isArray(status.queue) ? status.queue : state.playback.queue;
   state.playback = { ...status, queue: mergedQueue };
+
+  // When hidden in tray and track/play state didn't change, skip all DOM & GPU work!
+  if (document.hidden && prevTrackId === status.track_id && prevPlaying === status.is_playing) {
+    return;
+  }
 
   const track = getCurrentTrack();
   if (track && prevTrackId !== status.track_id) {
@@ -1468,6 +1506,11 @@ async function bindTauriEvents() {
     applyPlaybackUpdate(ev.payload);
   });
 
+  await tauriEvent.listen("window-power-state", (ev) => {
+    windowFocused = Boolean(ev.payload);
+    updatePowerState();
+  });
+
   await tauriEvent.listen("library-updated", (ev) => {
     setLibrary(ev.payload);
     invalidatePlayerCache();
@@ -1558,6 +1601,7 @@ async function bindTauriEvents() {
 async function boot() {
   mountStaticIcons();
   bindShellEvents();
+  bindPowerSavingListeners();
   navigate("home", null, true);
 
   try {

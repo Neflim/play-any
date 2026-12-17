@@ -137,7 +137,7 @@ function isGifUrl(url) {
 }
 
 export function syncCanvasVideoPlayback() {
-  const playing = state.playback.is_playing;
+  const playing = state.playback.is_playing && !state.bgIdle;
   document.querySelectorAll("video[data-canvas-video]").forEach((vid) => {
     if (playing) {
       if (vid.paused) vid.play().catch(() => {});

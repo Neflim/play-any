@@ -13,16 +13,36 @@ let lastPlayerTrackKey = "";
 let lastPlayIconState = null;
 let lastRepeatIconState = null;
 let lastVolIconState = null;
+let lastVolPct = -1;
+let lastTimeTotalStr = "";
+let lastTimeCurStr = "";
+let lastSeekVal = -1;
+let lastRowHighlightKey = "";
 let smoothedPulse = 0;
+let lastAppliedPulse = -1;
 
 export function updatePlayerBar() {
   const pb = state.playback;
   const track = getCurrentTrack();
 
-  // Smooth audio-reactive pulse from Rust's live RMS output
-  const rawRms = pb.is_playing ? Math.min(1, (pb.rms_left + pb.rms_right) * 1.15) : 0;
-  smoothedPulse += (rawRms - smoothedPulse) * 0.25;
-  document.documentElement.style.setProperty("--audio-pulse", smoothedPulse.toFixed(3));
+  // Scoped audio-reactive pulse ONLY on the unblurred cover card (never on :root!),
+  // and completely disabled while unfocused/hidden or when a Canvas video is playing.
+  if (!state.bgIdle && state.rightDrawerMode === "canvas" && !state.miniPlayer && !state.vinylMode) {
+    const artEl = document.querySelector("#active-canvas-stage .canvas-center-art");
+    if (artEl) {
+      const rawRms = pb.is_playing ? Math.min(1, (pb.rms_left + pb.rms_right) * 1.15) : 0;
+      smoothedPulse += (rawRms - smoothedPulse) * 0.3;
+      if (Math.abs(smoothedPulse - lastAppliedPulse) >= 0.015) {
+        lastAppliedPulse = smoothedPulse;
+        artEl.style.setProperty("--audio-pulse", smoothedPulse.toFixed(3));
+      }
+    }
+  } else if (lastAppliedPulse !== 0) {
+    lastAppliedPulse = 0;
+    smoothedPulse = 0;
+    const artEl = document.querySelector("#active-canvas-stage .canvas-center-art");
+    if (artEl) artEl.style.setProperty("--audio-pulse", "0");
+  }
 
   const key = track
     ? `${track.id}|${track.liked}|${track.title}|${track.artist}|${track.cover_url || ""}|${track.quality_badge}`
@@ -102,26 +122,44 @@ export function updatePlayerBar() {
   const volSlider = document.getElementById("volume-slider");
   if (document.activeElement !== volSlider) {
     const volPct = Math.round((pb.muted ? 0 : pb.volume) * 100);
-    volSlider.value = String(volPct);
-    volSlider.style.setProperty("--pct", `${volPct}%`);
+    if (volPct !== lastVolPct) {
+      lastVolPct = volPct;
+      volSlider.value = String(volPct);
+      volSlider.style.setProperty("--pct", `${volPct}%`);
+    }
   }
 
-  // Seek bar & timestamps (skip updating slider value while user is dragging it)
+  // Seek bar & timestamps (only mutate DOM when displayed second or slider permille changes!)
   const dur = pb.duration_secs > 0 ? pb.duration_secs : track?.duration_secs || 0;
   const pos = pb.position_secs || 0;
-  document.getElementById("time-total").textContent = formatTime(dur);
-
-  if (!state.isSeeking) {
-    document.getElementById("time-current").textContent = formatTime(pos);
-    const seekEl = document.getElementById("seek-slider");
-    const ratio = dur > 0 ? Math.min(1, Math.max(0, pos / dur)) : 0;
-    const val = Math.round(ratio * 1000);
-    seekEl.value = String(val);
-    seekEl.style.setProperty("--pct", `${(ratio * 100).toFixed(2)}%`);
+  const durStr = formatTime(dur);
+  if (durStr !== lastTimeTotalStr) {
+    lastTimeTotalStr = durStr;
+    document.getElementById("time-total").textContent = durStr;
   }
 
-  // In-place active row sync (no full re-render on 65ms tick!)
-  syncActiveRowHighlights();
+  if (!state.isSeeking) {
+    const curStr = formatTime(pos);
+    if (curStr !== lastTimeCurStr) {
+      lastTimeCurStr = curStr;
+      document.getElementById("time-current").textContent = curStr;
+    }
+    const ratio = dur > 0 ? Math.min(1, Math.max(0, pos / dur)) : 0;
+    const val = Math.round(ratio * 1000);
+    if (val !== lastSeekVal) {
+      lastSeekVal = val;
+      const seekEl = document.getElementById("seek-slider");
+      seekEl.value = String(val);
+      seekEl.style.setProperty("--pct", `${(ratio * 100).toFixed(1)}%`);
+    }
+  }
+
+  // Only scan track rows when active track or playing state actually changed!
+  const rowKey = `${pb.track_id || ""}|${pb.is_playing ? 1 : 0}`;
+  if (rowKey !== lastRowHighlightKey) {
+    lastRowHighlightKey = rowKey;
+    syncActiveRowHighlights();
+  }
 }
 
 export function syncActiveRowHighlights() {
@@ -307,4 +345,10 @@ export function invalidatePlayerCache() {
   lastPlayIconState = null;
   lastRepeatIconState = null;
   lastVolIconState = null;
+  lastVolPct = -1;
+  lastTimeTotalStr = "";
+  lastTimeCurStr = "";
+  lastSeekVal = -1;
+  lastRowHighlightKey = "";
+  lastAppliedPulse = -1;
 }

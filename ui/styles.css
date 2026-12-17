@@ -108,8 +108,8 @@ svg {
 
 :root[data-palette="crimson"] {
   --bg-root: #0a0b10;
-  --bg-panel: rgba(26, 28, 38, 0.74);
-  --bg-elevated: rgba(38, 41, 56, 0.66);
+  --bg-panel: rgba(24, 26, 36, 0.92);
+  --bg-elevated: rgba(34, 37, 50, 0.9);
   --bg-hover: rgba(255, 255, 255, 0.11);
   --bg-active: rgba(255, 255, 255, 0.16);
   --border-subtle: rgba(255, 255, 255, 0.11);
@@ -122,7 +122,7 @@ svg {
   --vinyl-arc-end: #fda4af;
 }
 :root[data-palette="crimson"] .panel {
-  backdrop-filter: blur(24px) saturate(1.4);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 :root[data-palette="oled-cyan"] {
@@ -742,9 +742,8 @@ button svg,
   align-items: center;
   gap: 10px;
   padding: 12px 20px;
-  background: rgba(18, 18, 20, 0.62);
-  backdrop-filter: blur(18px);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  background: color-mix(in srgb, var(--bg-panel) 92%, #0a0a0c);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
   z-index: 5;
   flex-shrink: 0;
 }
@@ -1568,29 +1567,33 @@ button svg,
   flex-shrink: 0;
 }
 
-/* Live animated equalizer bars */
+/* Live animated equalizer bars (GPU transform-only, zero layout reflow) */
 .eq-bars {
   display: inline-flex;
   align-items: flex-end;
   gap: 2px;
   height: 14px;
   width: 14px;
+  contain: strict;
 }
 .eq-bars i {
   display: block;
   width: 3px;
+  height: 100%;
   background: var(--accent);
   border-radius: 2px;
+  transform-origin: bottom center;
+  transform: scaleY(0.35);
   animation: eqBounce 0.75s ease-in-out infinite alternate;
 }
-.eq-bars i:nth-child(1) { height: 45%; animation-delay: 0s; }
-.eq-bars i:nth-child(2) { height: 95%; animation-delay: 0.22s; }
-.eq-bars i:nth-child(3) { height: 65%; animation-delay: 0.4s; }
-.paused .eq-bars i { animation-play-state: paused; height: 30%; }
+.eq-bars i:nth-child(1) { animation-delay: 0s; }
+.eq-bars i:nth-child(2) { animation-delay: 0.22s; }
+.eq-bars i:nth-child(3) { animation-delay: 0.4s; }
+.paused .eq-bars i { animation-play-state: paused; transform: scaleY(0.3); }
 
 @keyframes eqBounce {
-  0% { height: 22%; }
-  100% { height: 100%; }
+  0% { transform: scaleY(0.24); }
+  100% { transform: scaleY(1); }
 }
 
 /* ============== Right Panel (Now Playing Canvas & Queue) ============== */
@@ -1644,6 +1647,7 @@ button svg,
   max-height: 450px;
   border-radius: var(--radius-lg);
   overflow: hidden;
+  contain: layout paint style;
   background:
     radial-gradient(
       circle at 50% 35%,
@@ -1672,9 +1676,8 @@ button svg,
   inset: -16px;
   background-size: cover;
   background-position: center;
-  filter: blur(28px) saturate(1.35) brightness(0.45);
-  transform: scale(calc(1.12 + var(--audio-pulse) * 0.06));
-  transition: transform 0.12s linear;
+  filter: blur(18px) saturate(1.35) brightness(0.45);
+  transform: translateZ(0) scale(1.12);
   z-index: 0;
 }
 
@@ -1687,8 +1690,8 @@ button svg,
   border-radius: 12px;
   overflow: hidden;
   box-shadow: 0 22px 48px rgba(0, 0, 0, 0.65);
-  transform: scale(calc(1 + var(--audio-pulse) * 0.028));
-  transition: transform 0.12s linear;
+  transform: scale(calc(1 + var(--audio-pulse, 0) * 0.025));
+  transition: transform 0.24s ease-out;
 }
 .canvas-center-art img {
   width: 100%;
@@ -1725,8 +1728,7 @@ button svg,
   gap: 5px;
   padding: 4px 10px;
   border-radius: 99px;
-  background: rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(12px);
+  background: rgba(10, 10, 14, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.16);
   font-size: 10.5px;
   font-weight: 700;
@@ -1753,9 +1755,8 @@ button svg,
   width: 30px;
   height: 30px;
   border-radius: 50%;
-  background: rgba(0, 0, 0, 0.52);
-  backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(10, 10, 14, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   display: grid;
   place-items: center;
   color: #fff;
@@ -1815,8 +1816,7 @@ button svg,
   gap: 5px;
   padding: 6px 11px;
   border-radius: 99px;
-  background: rgba(255, 255, 255, 0.14);
-  backdrop-filter: blur(12px);
+  background: rgba(16, 16, 22, 0.74);
   border: 1px solid rgba(255, 255, 255, 0.18);
   color: #fff;
   font-size: 11.5px;
@@ -2300,8 +2300,8 @@ button svg,
   object-fit: cover;
 }
 .cinema-bg-blur {
-  filter: blur(42px) brightness(0.45) saturate(1.4);
-  transform: scale(1.12);
+  filter: blur(24px) brightness(0.45) saturate(1.4);
+  transform: translateZ(0) scale(1.1);
 }
 .cinema-vignette {
   position: absolute;
@@ -3017,8 +3017,8 @@ body.is-mini-player .mini-player-shell {
   width: calc(100% + 48px);
   height: calc(100% + 48px);
   object-fit: cover;
-  filter: blur(54px) saturate(1.45) brightness(0.32);
-  transform: scale(1.08);
+  filter: blur(28px) saturate(1.4) brightness(0.32);
+  transform: translateZ(0) scale(1.08);
   pointer-events: none;
   z-index: 0;
 }
@@ -3054,8 +3054,7 @@ body.is-mini-player .mini-player-shell {
   height: 36px;
   padding: 0 14px;
   border-radius: 99px;
-  background: rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(14px);
+  background: rgba(18, 16, 15, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.16);
   color: #fff;
   font-size: 12.5px;
@@ -3673,9 +3672,10 @@ body.is-mini-player .mini-player-shell {
 :root[data-layout="apple-top"] .player-bar {
   border-radius: 16px;
   border: 1px solid var(--border-strong);
-  background: color-mix(in srgb, var(--bg-panel) 84%, transparent);
-  backdrop-filter: blur(22px) saturate(1.3);
-  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.42);
+  background: color-mix(in srgb, var(--bg-panel) 94%, #0b0b0e);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 12px 34px rgba(0, 0, 0, 0.42);
 }
 :root[data-layout="apple-top"] .card-grid {
   grid-template-columns: repeat(auto-fill, minmax(186px, 1fr));
@@ -3710,10 +3710,15 @@ body.is-mini-player .mini-player-shell {
     var(--bg-root);
 }
 :root[data-layout="dock-floating"] .panel {
-  background: color-mix(in srgb, var(--bg-panel) 72%, transparent);
-  backdrop-filter: blur(28px) saturate(1.45);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-panel) 84%, transparent) 0%,
+    color-mix(in srgb, var(--bg-panel) 92%, transparent) 100%
+  );
   border: 1px solid var(--border-strong);
-  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.36);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 16px 42px rgba(0, 0, 0, 0.36);
 }
 :root[data-layout="dock-floating"] .sidebar {
   padding: 14px 8px 10px;
@@ -3749,12 +3754,24 @@ body.is-mini-player .mini-player-shell {
   height: 76px;
   border-radius: 24px;
   padding: 0 22px 0 16px;
-  background: color-mix(in srgb, var(--bg-elevated) 78%, transparent);
-  backdrop-filter: blur(28px) saturate(1.5);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-elevated) 90%, transparent) 0%,
+    color-mix(in srgb, var(--bg-panel) 96%, transparent) 100%
+  );
   border: 1px solid var(--border-strong);
   box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
     0 18px 46px rgba(0, 0, 0, 0.6),
     0 0 38px rgba(var(--ambient-r), var(--ambient-g), var(--ambient-b), 0.16);
+}
+
+/* Automatic Background / Gaming Power-Saver: freeze every CSS animation while unfocused/hidden */
+body.bg-idle *,
+body.bg-idle *::before,
+body.bg-idle *::after {
+  animation-play-state: paused !important;
+  transition: none !important;
 }
 
 /* Layout 5: Mesa de Estudio (Top Hi-Fi Transport Deck + crisp high-density studio rows) */

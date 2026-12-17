@@ -422,16 +422,10 @@ export function renderMiniPlayer(callbacks) {
     lastMiniPlayState = null;
     lastMiniVolState = null;
     const coverSrc = track?.cover_url ? mediaUrl(track.cover_url) : null;
-    const canvasSrc = track?.canvas_url ? mediaUrl(track.canvas_url) : null;
-    const isGif = canvasSrc && /\.gif(\?|$)/i.test(track?.canvas_path || canvasSrc);
-
-    const bgHtml = canvasSrc
-      ? isGif
-        ? `<img class="mini-bg-media" src="${canvasSrc}" alt="" />`
-        : `<video class="mini-bg-media" data-canvas-video src="${canvasSrc}" autoplay muted loop playsinline></video>`
-      : coverSrc
-        ? `<img class="mini-bg-media" src="${coverSrc}" alt="" />`
-        : "";
+    // Use static cover art for the blurred Mini-Player backdrop (0% GPU video decode overhead)
+    const bgHtml = coverSrc
+      ? `<img class="mini-bg-media" src="${coverSrc}" alt="" />`
+      : "";
 
     shell.innerHTML = `
       ${bgHtml}

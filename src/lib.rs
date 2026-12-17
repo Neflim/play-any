@@ -66,6 +66,7 @@ pub struct AppState {
     playback_seq: AtomicU64,
     saved_window_size: Mutex<Option<(f64, f64)>>,
     is_mini_player: AtomicBool,
+    main_focused: AtomicBool,
     tray_pinned: AtomicBool,
     quitting: AtomicBool,
 }
@@ -95,6 +96,7 @@ impl AppState {
             playback_seq: AtomicU64::new(1),
             saved_window_size: Mutex::new(None),
             is_mini_player: AtomicBool::new(false),
+            main_focused: AtomicBool::new(true),
             tray_pinned: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
         }
@@ -200,8 +202,8 @@ impl AppState {
     }
 
     /// Lightweight continuous playback tick: avoids cloning & JSON-serializing the full
-    /// track queue Vec<String> every ~120ms while playing!
-    fn emit_playback_tick_light(&self) -> f64 {
+    /// track queue Vec<String>, and emits ONLY to currently visible window(s)!
+    fn emit_playback_tick_light(&self, send_main: bool, send_tray: bool) -> f64 {
         #[derive(serde::Serialize)]
         struct PlaybackLightTick {
             seq: u64,
@@ -252,7 +254,12 @@ impl AppState {
             codec_active: snap.codec_active,
         };
         if let Some(ref handle) = *self.app_handle.lock() {
-            let _ = handle.emit("playback-tick", &tick);
+            if send_main {
+                let _ = handle.emit_to("main", "playback-tick", &tick);
+            }
+            if send_tray {
+                let _ = handle.emit_to("tray-menu", "playback-tick", &tick);
+            }
         }
         pos
     }
@@ -1897,17 +1904,31 @@ pub fn run() {
                 }
                 return;
             }
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let hide_to_tray = win_event_state.config.lock().minimize_to_tray
-                    && !win_event_state.quitting.load(Ordering::Acquire);
-                if hide_to_tray {
-                    api.prevent_close();
-                    let _ = window.hide();
-                } else {
-                    win_event_state.quitting.store(true, Ordering::Release);
-                    win_event_state.discord_rpc.clear();
-                    window.app_handle().exit(0);
+            match event {
+                WindowEvent::Focused(focused) => {
+                    win_event_state
+                        .main_focused
+                        .store(*focused, Ordering::Release);
+                    let _ = window.emit("window-power-state", *focused);
+                    if *focused {
+                        win_event_state.emit_playback_tick_light(true, false);
+                    }
                 }
+                WindowEvent::CloseRequested { api, .. } => {
+                    let hide_to_tray = win_event_state.config.lock().minimize_to_tray
+                        && !win_event_state.quitting.load(Ordering::Acquire);
+                    if hide_to_tray {
+                        api.prevent_close();
+                        win_event_state.main_focused.store(false, Ordering::Release);
+                        let _ = window.emit("window-power-state", false);
+                        let _ = window.hide();
+                    } else {
+                        win_event_state.quitting.store(true, Ordering::Release);
+                        win_event_state.discord_rpc.clear();
+                        window.app_handle().exit(0);
+                    }
+                }
+                _ => {}
             }
         })
         .setup(move |app| {
@@ -2066,7 +2087,7 @@ pub fn run() {
             std::thread::Builder::new()
                 .name("play-any-ticker".to_string())
                 .spawn(move || {
-                    let mut ticks_since_smtc: u32 = 0;
+                    let mut ms_since_smtc: u64 = 0;
                     loop {
                         let Some(st) = tick_state.upgrade() else {
                             break;
@@ -2077,20 +2098,57 @@ pub fn run() {
                             .as_ref()
                             .is_some_and(|e| e.is_playing_fast());
                         if playing {
-                            let pos = st.emit_playback_tick_light();
-                            ticks_since_smtc += 1;
-                            if ticks_since_smtc >= 16 {
-                                ticks_since_smtc = 0;
+                            let (main_vis, tray_vis) =
+                                if let Some(ref handle) = *st.app_handle.lock() {
+                                    let m = handle.get_webview_window("main").is_some_and(|w| {
+                                        w.is_visible().unwrap_or(false)
+                                            && !w.is_minimized().unwrap_or(false)
+                                    });
+                                    let t = handle
+                                        .get_webview_window("tray-menu")
+                                        .is_some_and(|w| w.is_visible().unwrap_or(false));
+                                    (m, t)
+                                } else {
+                                    (false, false)
+                                };
+                            let focused = st.main_focused.load(Ordering::Acquire);
+                            let mini = st.is_mini_player.load(Ordering::Acquire);
+
+                            // Adaptive power-saving interval:
+                            // - Hidden / minimized to tray: 0 UI ticks, 500ms sleep (SMTC only)
+                            // - Focused / Mini-Player / Tray Flyout visible: 250ms (4 Hz)
+                            // - Visible unfocused (behind a game / 2nd monitor): 1000ms (1 Hz)
+                            let sleep_ms: u64 = if !main_vis && !tray_vis {
+                                500
+                            } else if (main_vis && (focused || mini)) || tray_vis {
+                                250
+                            } else {
+                                1000
+                            };
+
+                            let pos = if main_vis || tray_vis {
+                                st.emit_playback_tick_light(main_vis, tray_vis)
+                            } else {
+                                st.engine
+                                    .lock()
+                                    .as_ref()
+                                    .map(|e| e.snapshot().position_secs)
+                                    .unwrap_or(0.0)
+                            };
+
+                            ms_since_smtc += sleep_ms;
+                            if ms_since_smtc >= 2000 {
+                                ms_since_smtc = 0;
                                 if let Some(ref mut mc) = *st.media_controls.lock() {
                                     mc.update_playback(true, pos);
                                 }
                             }
                             drop(st);
-                            std::thread::sleep(Duration::from_millis(120));
+                            std::thread::sleep(Duration::from_millis(sleep_ms));
                         } else {
-                            ticks_since_smtc = 0;
+                            ms_since_smtc = 0;
                             drop(st);
-                            std::thread::sleep(Duration::from_millis(260));
+                            std::thread::sleep(Duration::from_millis(500));
                         }
                     }
                 })

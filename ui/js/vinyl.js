@@ -56,11 +56,11 @@ export function invalidateVinylCache() {
 }
 
 function startSpinLoop() {
-  if (vinylAnim.rafId !== null) return;
+  if (vinylAnim.rafId !== null || state.bgIdle || document.hidden) return;
   vinylAnim.lastTs = performance.now();
 
   const step = (now) => {
-    if (!state.vinylMode) {
+    if (!state.vinylMode || state.bgIdle || document.hidden) {
       vinylAnim.rafId = null;
       return;
     }
@@ -100,6 +100,16 @@ function stopSpinLoop() {
   if (vinylAnim.rafId !== null) {
     cancelAnimationFrame(vinylAnim.rafId);
     vinylAnim.rafId = null;
+  }
+}
+
+export function syncVinylPowerState() {
+  if (state.bgIdle || document.hidden || !state.vinylMode) {
+    stopSpinLoop();
+    return;
+  }
+  if (state.playback.is_playing || vinylAnim.angularVel > 0.05 || vinylAnim.scrubbingDisc) {
+    startSpinLoop();
   }
 }
 
