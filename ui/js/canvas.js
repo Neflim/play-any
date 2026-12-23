@@ -136,7 +136,36 @@ function isGifUrl(url) {
   return Boolean(url) && /\.gif(\?|$)/i.test(url);
 }
 
+// Los GIF no se pueden pausar: con la ventana en segundo plano se muestra un cuadro fijo.
+function syncCanvasGifPlayback() {
+  document.querySelectorAll("img[data-canvas-gif]").forEach((img) => {
+    const next = img.nextElementSibling;
+    const still = next?.matches("canvas[data-gif-still]") ? next : null;
+    if (!state.bgIdle) {
+      if (still) {
+        still.remove();
+        img.style.display = "";
+      }
+      return;
+    }
+    if (still) return;
+    if (!img.complete || !img.naturalWidth) {
+      img.addEventListener("load", syncCanvasGifPlayback, { once: true });
+      return;
+    }
+    const frame = document.createElement("canvas");
+    frame.width = img.naturalWidth;
+    frame.height = img.naturalHeight;
+    frame.className = img.className;
+    frame.dataset.gifStill = "";
+    frame.getContext("2d").drawImage(img, 0, 0);
+    img.after(frame);
+    img.style.display = "none";
+  });
+}
+
 export function syncCanvasVideoPlayback() {
+  syncCanvasGifPlayback();
   const playing = state.playback.is_playing && !state.bgIdle;
   document.querySelectorAll("video[data-canvas-video]").forEach((vid) => {
     if (playing) {
@@ -203,7 +232,7 @@ export function renderNowPlayingCanvas(container, callbacks, force = false) {
     `;
   } else if (hasCanvas) {
     if (canvasIsGif) {
-      mediaLayer = `<img class="canvas-img-el" src="${canvasSrc}" alt="Canvas" />`;
+      mediaLayer = `<img class="canvas-img-el" data-canvas-gif src="${canvasSrc}" alt="Canvas" />`;
     } else {
       mediaLayer = `<video class="canvas-video-el" data-canvas-video src="${canvasSrc}" autoplay muted loop playsinline></video>`;
     }
@@ -393,7 +422,7 @@ export function renderCinemaOverlay(overlayEl, callbacks) {
     let bgHtml = "";
     if (hasCanvas) {
       bgHtml = canvasIsGif
-        ? `<img class="cinema-bg-video" src="${canvasSrc}" alt="" />`
+        ? `<img class="cinema-bg-video" data-canvas-gif src="${canvasSrc}" alt="" />`
         : `<video class="cinema-bg-video" data-canvas-video src="${canvasSrc}" autoplay muted loop playsinline></video>`;
     } else if (coverSrc) {
       bgHtml = `<img class="cinema-bg-blur" src="${coverSrc}" alt="" />`;

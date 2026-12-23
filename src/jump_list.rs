@@ -4,9 +4,17 @@ use crate::models::Track;
 use std::io::Write;
 
 #[cfg(windows)]
-const IPC_PIPE_NAME: &str = r"\\.\pipe\play-any-desktop-ipc-v1";
+const IPC_PIPE_NAME: &str = if crate::flavor::IS_TEST_BUILD {
+    r"\\.\pipe\play-any-prueba-ipc-v1"
+} else {
+    r"\\.\pipe\play-any-desktop-ipc-v1"
+};
 #[cfg(windows)]
-const APP_USER_MODEL_ID: &str = "io.github.playany.app";
+const APP_USER_MODEL_ID: &str = if crate::flavor::IS_TEST_BUILD {
+    "io.github.playany.prueba"
+} else {
+    "io.github.playany.app"
+};
 
 /// Parse CLI args passed from the Windows Taskbar Jump List (or second launch).
 pub fn parse_cli_command() -> Option<String> {

@@ -141,16 +141,11 @@ pub fn migrate_legacy_theme(legacy_theme: &str) -> (&'static str, &'static str) 
 
 impl AppConfig {
     pub fn config_path() -> PathBuf {
-        dirs::config_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("play-any")
-            .join("config.json")
+        crate::flavor::config_root().join("config.json")
     }
 
     pub fn data_dir() -> PathBuf {
-        dirs::data_local_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("play-any")
+        crate::flavor::data_root()
     }
 
     pub fn covers_dir() -> PathBuf {
@@ -308,6 +303,9 @@ pub fn detect_download_any() -> DownloadAnyInfo {
 }
 
 pub fn set_download_any_audio_format(format_variant: &str) -> anyhow::Result<()> {
+    if crate::flavor::IS_TEST_BUILD {
+        anyhow::bail!("La versión de prueba no cambia la configuración de Download Any");
+    }
     let info = detect_download_any();
     let path = info
         .config_path

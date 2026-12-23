@@ -3,12 +3,14 @@ pub mod canvas;
 pub mod config;
 pub mod discord_rpc;
 pub mod downloader;
+pub mod flavor;
 pub mod jump_list;
 pub mod library;
 pub mod media_keys;
 pub mod models;
 pub mod taskbar_thumb;
 pub mod updater;
+pub mod webview_power;
 
 use crate::audio::engine::EngineInitOptions;
 use crate::audio::AudioEngine;
@@ -66,7 +68,6 @@ pub struct AppState {
     playback_seq: AtomicU64,
     saved_window_size: Mutex<Option<(f64, f64)>>,
     is_mini_player: AtomicBool,
-    main_focused: AtomicBool,
     tray_pinned: AtomicBool,
     quitting: AtomicBool,
 }
@@ -96,7 +97,6 @@ impl AppState {
             playback_seq: AtomicU64::new(1),
             saved_window_size: Mutex::new(None),
             is_mini_player: AtomicBool::new(false),
-            main_focused: AtomicBool::new(true),
             tray_pinned: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
         }
@@ -207,6 +207,7 @@ impl AppState {
         #[derive(serde::Serialize)]
         struct PlaybackLightTick {
             seq: u64,
+            window_in_front: bool,
             track_id: Option<String>,
             is_playing: bool,
             position_secs: f64,
@@ -239,6 +240,7 @@ impl AppState {
         let pos = snap.position_secs;
         let tick = PlaybackLightTick {
             seq,
+            window_in_front: webview_power::main_in_front(),
             track_id,
             is_playing: snap.is_playing,
             position_secs: pos,
@@ -364,6 +366,7 @@ impl AppState {
             let _ = win.show();
             let _ = win.unminimize();
             let _ = win.set_focus();
+            webview_power::sync(app);
         }
     }
 
@@ -1827,13 +1830,18 @@ fn toggle_custom_tray_menu(app: &AppHandle, state: &Arc<AppState>, cursor: Physi
     let _ = menu_win.set_position(PhysicalPosition::new(x, y));
     let _ = app.emit("tray-menu-refresh", ());
     let _ = menu_win.show();
+    webview_power::sync(app);
     let _ = menu_win.set_focus();
 }
 
 fn setup_system_tray(app: &tauri::App, state: &Arc<AppState>) -> tauri::Result<()> {
     let click_state = Arc::downgrade(state);
     let mut builder = TrayIconBuilder::with_id("play-any-tray")
-        .tooltip("Play Any · Opus & FLAC")
+        .tooltip(if flavor::IS_TEST_BUILD {
+            "Play Any (prueba)"
+        } else {
+            "Play Any · Opus & FLAC"
+        })
         .show_menu_on_left_click(false)
         .on_tray_icon_event(move |tray, event| {
             let app_handle = tray.app_handle();
@@ -1874,6 +1882,7 @@ fn setup_system_tray(app: &tauri::App, state: &Arc<AppState>) -> tauri::Result<(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    flavor::prepare_data();
     updater::cleanup_old_backup();
 
     let state = Arc::new(AppState::new());
@@ -1905,10 +1914,9 @@ pub fn run() {
                 return;
             }
             match event {
+                WindowEvent::Resized(_) => webview_power::sync(window.app_handle()),
                 WindowEvent::Focused(focused) => {
-                    win_event_state
-                        .main_focused
-                        .store(*focused, Ordering::Release);
+                    webview_power::sync(window.app_handle());
                     let _ = window.emit("window-power-state", *focused);
                     if *focused {
                         win_event_state.emit_playback_tick_light(true, false);
@@ -1919,9 +1927,9 @@ pub fn run() {
                         && !win_event_state.quitting.load(Ordering::Acquire);
                     if hide_to_tray {
                         api.prevent_close();
-                        win_event_state.main_focused.store(false, Ordering::Release);
                         let _ = window.emit("window-power-state", false);
                         let _ = window.hide();
+                        webview_power::sync(window.app_handle());
                     } else {
                         win_event_state.quitting.store(true, Ordering::Release);
                         win_event_state.discord_rpc.clear();
@@ -2093,26 +2101,19 @@ pub fn run() {
                         let Some(st) = tick_state.upgrade() else {
                             break;
                         };
+                        let app = st.app_handle.lock().clone();
+                        if let Some(app) = app {
+                            webview_power::sync(&app);
+                        }
                         let playing = st
                             .engine
                             .lock()
                             .as_ref()
                             .is_some_and(|e| e.is_playing_fast());
                         if playing {
-                            let (main_vis, tray_vis) =
-                                if let Some(ref handle) = *st.app_handle.lock() {
-                                    let m = handle.get_webview_window("main").is_some_and(|w| {
-                                        w.is_visible().unwrap_or(false)
-                                            && !w.is_minimized().unwrap_or(false)
-                                    });
-                                    let t = handle
-                                        .get_webview_window("tray-menu")
-                                        .is_some_and(|w| w.is_visible().unwrap_or(false));
-                                    (m, t)
-                                } else {
-                                    (false, false)
-                                };
-                            let focused = st.main_focused.load(Ordering::Acquire);
+                            let main_vis = webview_power::main_shown();
+                            let tray_vis = webview_power::tray_menu_shown();
+                            let focused = webview_power::main_in_front();
                             let mini = st.is_mini_player.load(Ordering::Acquire);
 
                             // Adaptive power-saving interval:

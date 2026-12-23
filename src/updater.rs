@@ -48,6 +48,9 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
 /// Queries the GitHub Releases API (`Neflim/play-any/releases/latest`) using the OS-native `curl`
 /// (zero extra TLS/HTTP bloat in the binary).
 pub fn check_for_updates() -> Result<UpdateCheckResult> {
+    if crate::flavor::IS_TEST_BUILD {
+        bail!("La versión de prueba no se actualiza sola");
+    }
     let api_url = format!(
         "https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
     );
@@ -185,6 +188,9 @@ pub fn download_and_install_update<F>(download_url: &str, emit_progress: F) -> R
 where
     F: Fn(UpdateProgressEvent),
 {
+    if crate::flavor::IS_TEST_BUILD {
+        bail!("La versión de prueba no se actualiza sola");
+    }
     if !download_url.starts_with("https://") {
         bail!("URL de descarga inválida");
     }

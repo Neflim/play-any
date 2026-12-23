@@ -1528,6 +1528,10 @@ async function bindTauriEvents() {
   if (!tauriEvent) return;
 
   await tauriEvent.listen("playback-tick", (ev) => {
+    if (typeof ev.payload?.window_in_front === "boolean" && ev.payload.window_in_front !== windowFocused) {
+      windowFocused = ev.payload.window_in_front;
+      updatePowerState();
+    }
     applyPlaybackUpdate(ev.payload);
   });
 
