@@ -1,3 +1,4 @@
+use crate::audio::cut_log::{BlockReport, CutCause, CutEvent, CutLog, CutTotals, CutTracker, unix_ms_now};
 use crate::audio::dsp::AudioDsp;
 use anyhow::{Context, Result, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -9,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::common::Tier;
@@ -56,6 +57,12 @@ enum EngineCommand {
     Shutdown,
 }
 
+/// Por qué la cola quedó vacía a propósito, para no confundir una espera normal con un corte.
+const TRANSITION_NONE: u8 = 0;
+const TRANSITION_TRACK: u8 = 1;
+const TRANSITION_CROSSFADE: u8 = 2;
+const TRANSITION_SEEK: u8 = 3;
+
 struct SharedAudioBuffer {
     /// Interleaved stereo `f32` frames at `device_sample_rate`.
     samples: Mutex<VecDeque<f32>>,
@@ -79,6 +86,11 @@ struct SharedAudioBuffer {
     crossfade_secs: AtomicU8,
     dsp_config: Mutex<DspConfigAtomic>,
     dsp_reset_flag: AtomicBool,
+    transition: AtomicU8,
+    started: Instant,
+    /// Momento del último adelantar / cambio de tema, y cuánto tardó en sonar.
+    command_us: AtomicU64,
+    response_us: AtomicU64,
 }
 
 impl SharedAudioBuffer {
@@ -117,7 +129,17 @@ impl SharedAudioBuffer {
                 revision: 1,
             }),
             dsp_reset_flag: AtomicBool::new(false),
+            transition: AtomicU8::new(TRANSITION_NONE),
+            started: Instant::now(),
+            command_us: AtomicU64::new(0),
+            response_us: AtomicU64::new(0),
         }
+    }
+
+    fn mark_command(&self) {
+        self.response_us.store(0, Ordering::Release);
+        self.command_us
+            .store(self.started.elapsed().as_micros() as u64, Ordering::Release);
     }
 
     fn effective_gain(&self) -> f32 {
@@ -148,6 +170,7 @@ impl SharedAudioBuffer {
 pub struct AudioEngine {
     cmd_tx: Sender<EngineCommand>,
     shared: Arc<SharedAudioBuffer>,
+    cut_log: CutLog,
     _stream: Option<Stream>,
 }
 
@@ -161,6 +184,8 @@ pub struct EngineInitOptions {
     pub eq_bands: [f32; 10],
     pub loudness_normalize: bool,
     pub crossfade_secs: u8,
+    /// Dónde anotar los cortes (`None` = solo contarlos).
+    pub cut_log_path: Option<PathBuf>,
 }
 
 impl AudioEngine {
@@ -192,6 +217,8 @@ impl AudioEngine {
         ));
         let on_ended: Arc<dyn Fn() + Send + Sync> = Arc::new(on_track_ended);
 
+        let cut_log = CutLog::start(opts.cut_log_path);
+
         let stream = build_cpal_stream(
             &device,
             stream_config,
@@ -199,6 +226,7 @@ impl AudioEngine {
             device_channels,
             Arc::clone(&shared),
             Arc::clone(&on_ended),
+            &cut_log,
         )?;
         stream.play().context("No se pudo iniciar el stream de audio")?;
 
@@ -215,6 +243,7 @@ impl AudioEngine {
         Ok(Self {
             cmd_tx,
             shared,
+            cut_log,
             _stream: Some(stream),
         })
     }
@@ -241,6 +270,7 @@ impl AudioEngine {
             .duration_ms
             .store((known_duration.max(0.0) * 1000.0) as u64, Ordering::Relaxed);
         self.shared.set_anchor(0.0);
+        self.shared.mark_command();
 
         self.cmd_tx
             .send(EngineCommand::LoadAndPlay {
@@ -289,6 +319,7 @@ impl AudioEngine {
     pub fn seek(&self, secs: f64) {
         let clamped = secs.max(0.0);
         self.shared.set_anchor(clamped);
+        self.shared.mark_command();
         let _ = self.cmd_tx.send(EngineCommand::Seek(clamped));
     }
 
@@ -317,6 +348,18 @@ impl AudioEngine {
             .store(secs.min(8), Ordering::Relaxed);
     }
 
+    pub fn cut_totals(&self) -> CutTotals {
+        self.cut_log.totals()
+    }
+
+    /// Cuánto tardó en sonar el último adelantar o cambio de tema (`None` = todavía no sonó).
+    pub fn last_response(&self) -> Option<Duration> {
+        match self.shared.response_us.load(Ordering::Acquire) {
+            0 => None,
+            us => Some(Duration::from_micros(us)),
+        }
+    }
+
     pub fn snapshot(&self) -> AudioSnapshot {
         AudioSnapshot {
             is_playing: self.shared.is_playing.load(Ordering::Acquire),
@@ -335,6 +378,7 @@ impl AudioEngine {
 impl Drop for AudioEngine {
     fn drop(&mut self) {
         let _ = self.cmd_tx.send(EngineCommand::Shutdown);
+        self.cut_log.stop();
     }
 }
 
@@ -345,10 +389,12 @@ struct RenderState {
     last_r: f32,
     dsp: AudioDsp,
     dsp_revision: u64,
+    tracker: CutTracker,
+    last_buffered: usize,
 }
 
 impl RenderState {
-    fn new(sample_rate: u32, init_gain: f32, init_dsp: DspConfigAtomic) -> Self {
+    fn new(sample_rate: u32, init_gain: f32, init_dsp: DspConfigAtomic, cut_log: &CutLog) -> Self {
         let mut dsp = AudioDsp::new(sample_rate);
         dsp.update_eq(init_dsp.eq_enabled, init_dsp.eq_bands);
         dsp.set_normalize(init_dsp.loudness_normalize);
@@ -359,6 +405,8 @@ impl RenderState {
             last_r: 0.0,
             dsp,
             dsp_revision: init_dsp.revision,
+            tracker: CutTracker::new(cut_log.clone(), sample_rate),
+            last_buffered: 0,
         }
     }
 }
@@ -370,9 +418,17 @@ fn build_cpal_stream(
     channels: usize,
     shared: Arc<SharedAudioBuffer>,
     on_ended: Arc<dyn Fn() + Send + Sync>,
+    cut_log: &CutLog,
 ) -> Result<Stream> {
-    let err_fn = |err| {
+    let error_log = cut_log.clone();
+    let err_fn = move |err| {
         eprintln!("[play-any audio stream error] {err}");
+        error_log.record(CutEvent {
+            unix_ms: unix_ms_now(),
+            cause: CutCause::OutputLost,
+            duration_ms: 0.0,
+            buffered_ms: 0.0,
+        });
     };
 
     let init_gain = shared.effective_gain();
@@ -381,7 +437,7 @@ fn build_cpal_stream(
 
     let stream = match format {
         SampleFormat::F32 => {
-            let mut rstate = RenderState::new(rate, init_gain, init_dsp);
+            let mut rstate = RenderState::new(rate, init_gain, init_dsp, cut_log);
             device.build_output_stream(
                 config,
                 move |data: &mut [f32], _| {
@@ -392,7 +448,7 @@ fn build_cpal_stream(
             )?
         }
         SampleFormat::I16 => {
-            let mut rstate = RenderState::new(rate, init_gain, init_dsp);
+            let mut rstate = RenderState::new(rate, init_gain, init_dsp, cut_log);
             let mut scratch = Vec::new();
             device.build_output_stream(
                 config,
@@ -408,7 +464,7 @@ fn build_cpal_stream(
             )?
         }
         SampleFormat::U16 => {
-            let mut rstate = RenderState::new(rate, init_gain, init_dsp);
+            let mut rstate = RenderState::new(rate, init_gain, init_dsp, cut_log);
             let mut scratch = Vec::new();
             device.build_output_stream(
                 config,
@@ -437,7 +493,27 @@ fn fill_output_f32(
     on_ended: &Arc<dyn Fn() + Send + Sync>,
     rstate: &mut RenderState,
 ) {
+    let now = Instant::now();
+    let report = render_block(out, device_channels, shared, on_ended, rstate);
+    rstate.last_buffered = report.buffered;
+    rstate.tracker.on_block(now, report);
+}
+
+fn render_block(
+    out: &mut [f32],
+    device_channels: usize,
+    shared: &Arc<SharedAudioBuffer>,
+    on_ended: &Arc<dyn Fn() + Send + Sync>,
+    rstate: &mut RenderState,
+) -> BlockReport {
     let ch = device_channels.max(1);
+    let idle = BlockReport {
+        frames: out.len() / ch,
+        playing: false,
+        missing: 0,
+        cause: CutCause::BufferEmpty,
+        buffered: rstate.last_buffered,
+    };
     let playing = shared.is_playing.load(Ordering::Acquire);
     let target_gain = shared.effective_gain();
     let ramp_step = 1.0 / 384.0;
@@ -460,7 +536,7 @@ fn fill_output_f32(
         rstate.last_r = 0.0;
         out.fill(0.0);
         decay_rms(shared);
-        return;
+        return idle;
     }
 
     if !playing {
@@ -472,13 +548,20 @@ fn fill_output_f32(
             write_frame(out, frame_idx, ch, l, r);
         }
         decay_rms(shared);
-        return;
+        return idle;
     }
 
     let Some(mut queue) = shared.samples.try_lock() else {
         out.fill(0.0);
-        return;
+        return BlockReport {
+            playing: true,
+            missing: idle.frames,
+            cause: CutCause::QueueBusy,
+            ..idle
+        };
     };
+    let buffered = queue.len() / 2;
+    let transition = shared.transition.load(Ordering::Acquire);
 
     let mut fade_tail = shared.fade_out_tail.try_lock();
     let fade_total = shared.fade_total_frames.load(Ordering::Relaxed);
@@ -546,7 +629,19 @@ fn fill_output_f32(
     drop(fade_tail);
     drop(queue);
 
+    let mut missing = frames_requested - frames_rendered as usize;
+    if missing > 0 && transition == TRANSITION_NONE && shared.decoder_eof.load(Ordering::Acquire) {
+        // Fin natural del tema: no falta música.
+        missing = 0;
+    }
+
     if frames_rendered > 0 {
+        if transition != TRANSITION_NONE {
+            shared.transition.store(TRANSITION_NONE, Ordering::Release);
+            let asked = shared.command_us.load(Ordering::Acquire);
+            let took = (shared.started.elapsed().as_micros() as u64).saturating_sub(asked);
+            shared.response_us.store(took.max(1), Ordering::Release);
+        }
         shared
             .played_frames_since_anchor
             .fetch_add(frames_rendered, Ordering::Release);
@@ -582,6 +677,19 @@ fn fill_output_f32(
         std::thread::spawn(move || {
             cb();
         });
+    }
+
+    BlockReport {
+        playing: true,
+        missing,
+        cause: match transition {
+            TRANSITION_TRACK => CutCause::TrackChange,
+            TRANSITION_CROSSFADE => CutCause::CrossfadeGap,
+            TRANSITION_SEEK => CutCause::Seek,
+            _ => CutCause::BufferEmpty,
+        },
+        buffered,
+        ..idle
     }
 }
 
@@ -849,10 +957,17 @@ fn decoder_loop(
                             shared.fade_remaining_frames.store(0, Ordering::Relaxed);
                         }
                         q.clear();
+                        shared
+                            .transition
+                            .store(TRANSITION_CROSSFADE, Ordering::Release);
                     } else {
                         shared.fade_remaining_frames.store(0, Ordering::Relaxed);
                         shared.fade_out_tail.lock().clear();
-                        shared.samples.lock().clear();
+                        let mut q = shared.samples.lock();
+                        q.clear();
+                        shared
+                            .transition
+                            .store(TRANSITION_TRACK, Ordering::Release);
                     }
 
                     shared.dsp_reset_flag.store(true, Ordering::Release);
@@ -917,7 +1032,13 @@ fn decoder_loop(
                                 stream.resampler.reset();
                                 shared.fade_remaining_frames.store(0, Ordering::Relaxed);
                                 shared.fade_out_tail.lock().clear();
-                                shared.samples.lock().clear();
+                                {
+                                    let mut q = shared.samples.lock();
+                                    q.clear();
+                                    shared
+                                        .transition
+                                        .store(TRANSITION_SEEK, Ordering::Release);
+                                }
                                 shared.decoder_eof.store(false, Ordering::Release);
                                 shared.track_finished_notified.store(false, Ordering::Release);
                                 shared.set_anchor(clamped);

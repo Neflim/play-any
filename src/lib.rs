@@ -1968,6 +1968,7 @@ pub fn run() {
                     eq_bands: cfg.eq_bands,
                     loudness_normalize: cfg.loudness_normalize,
                     crossfade_secs: cfg.crossfade_secs,
+                    cut_log_path: Some(AppConfig::data_dir().join("registro-audio.jsonl")),
                 }
             };
             let ended_state = Arc::downgrade(&setup_state);

@@ -1,3 +1,4 @@
+pub mod cut_log;
 pub mod dsp;
 pub mod engine;
 
