@@ -2570,6 +2570,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "walkdir",
+ "webview2-com",
  "windows",
 ]
 

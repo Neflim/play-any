@@ -18,8 +18,6 @@ const SUMMARY_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CutCause {
-    /// La cola tenía música pero estaba tomada por el decodificador.
-    QueueBusy,
     /// El decodificador no llegó a preparar música a tiempo.
     BufferEmpty,
     /// Windows no le dio CPU a tiempo al hilo que entrega el sonido.
@@ -37,7 +35,6 @@ pub enum CutCause {
 impl CutCause {
     pub fn label(self) -> &'static str {
         match self {
-            Self::QueueBusy => "cola_ocupada",
             Self::BufferEmpty => "sin_musica_preparada",
             Self::AudioThreadLate => "hilo_de_audio_tarde",
             Self::CrossfadeGap => "hueco_en_crossfade",
@@ -180,6 +177,17 @@ impl CutTracker {
             last_playing: false,
             device_buffer_frames: 0,
         }
+    }
+
+    /// La salida se cerró: el tiempo caído se anota aparte.
+    pub fn restart(&mut self) {
+        self.close();
+        self.last_callback = None;
+        self.device_buffer_frames = 0;
+    }
+
+    pub fn set_rate(&mut self, rate: u32) {
+        self.rate = rate.max(1) as f32;
     }
 
     fn ms(&self, frames: usize) -> f32 {

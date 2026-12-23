@@ -15,6 +15,8 @@ path = "src/main.rs"
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+# Copia de prueba que convive con la instalada, con sus propios datos (ver src/flavor.rs).
+prueba = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -41,6 +43,7 @@ tauri-plugin-dialog = "2"
 walkdir = "2.5"
 
 [target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
@@ -64,3 +67,49 @@ strip = true
 lto = true
 codegen-units = 1
 panic = "abort"
+
+# El audio se compila para velocidad; el resto sigue priorizando ocupar poco.
+[profile.release.package.play-any]
+opt-level = 3
+
+[profile.release.package.symphonia]
+opt-level = 3
+
+[profile.release.package.symphonia-bundle-flac]
+opt-level = 3
+
+[profile.release.package.symphonia-bundle-mp3]
+opt-level = 3
+
+[profile.release.package.symphonia-codec-aac]
+opt-level = 3
+
+[profile.release.package.symphonia-codec-pcm]
+opt-level = 3
+
+[profile.release.package.symphonia-codec-vorbis]
+opt-level = 3
+
+[profile.release.package.symphonia-common]
+opt-level = 3
+
+[profile.release.package.symphonia-core]
+opt-level = 3
+
+[profile.release.package.symphonia-format-isomp4]
+opt-level = 3
+
+[profile.release.package.symphonia-format-mkv]
+opt-level = 3
+
+[profile.release.package.symphonia-format-ogg]
+opt-level = 3
+
+[profile.release.package.symphonia-format-riff]
+opt-level = 3
+
+[profile.release.package.symphonia-metadata]
+opt-level = 3
+
+[profile.release.package.symphonia-opus]
+opt-level = 3

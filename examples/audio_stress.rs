@@ -8,9 +8,22 @@ use play_any_lib::audio::AudioEngine;
 use play_any_lib::audio::engine::EngineInitOptions;
 use std::path::PathBuf;
 use std::process::{Child, Command};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+
+static ENGINE: OnceLock<AudioEngine> = OnceLock::new();
+static FILES: OnceLock<Vec<PathBuf>> = OnceLock::new();
+static INDEX: AtomicUsize = AtomicUsize::new(0);
+
+fn play(i: usize, crossfade: bool) {
+    let (Some(engine), Some(files)) = (ENGINE.get(), FILES.get()) else {
+        return;
+    };
+    engine
+        .load_and_play(&files[i % files.len()], "test".into(), 0.0, true, crossfade)
+        .expect("cargar tema");
+}
 
 struct KillOnDrop(Child);
 impl Drop for KillOnDrop {
@@ -50,6 +63,24 @@ fn burn(threads: usize, secs: u64, above: bool) {
     }
 }
 
+/// CPU usada por este proceso, en ms.
+#[cfg(windows)]
+fn own_cpu_ms() -> f64 {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let ms = |f: FILETIME| {
+        ((u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)) as f64 / 10_000.0
+    };
+    let (mut c, mut e, mut k, mut u) = Default::default();
+    let _ = unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) };
+    ms(k) + ms(u)
+}
+
+#[cfg(not(windows))]
+fn own_cpu_ms() -> f64 {
+    0.0
+}
+
 fn main() {
     let (mut secs, mut load, mut cf) = (60u64, 0usize, 0u8);
     let (mut above, mut eq, mut norm, mut commands, mut is_burn) =
@@ -75,8 +106,7 @@ fn main() {
     }
     assert!(!files.is_empty(), "faltan archivos");
 
-    let ended = Arc::new(AtomicBool::new(false));
-    let ended_cb = Arc::clone(&ended);
+    FILES.set(files).unwrap();
     let engine = AudioEngine::new(
         EngineInitOptions {
             volume: 0.5,
@@ -87,16 +117,11 @@ fn main() {
             crossfade_secs: cf,
             cut_log_path: std::env::var_os("CUT_LOG").map(PathBuf::from),
         },
-        move || ended_cb.store(true, Ordering::Release),
+        || play(INDEX.fetch_add(1, Ordering::AcqRel) + 1, true),
     )
     .expect("motor de audio");
 
-    let mut idx = 0;
-    let play = |i: usize, crossfade: bool| {
-        engine
-            .load_and_play(&files[i % files.len()], "test".into(), 0.0, true, crossfade)
-            .expect("cargar tema");
-    };
+    let engine = ENGINE.get_or_init(|| engine);
     play(0, false);
     std::thread::sleep(Duration::from_secs(1));
 
@@ -113,16 +138,13 @@ fn main() {
 
     let start = Instant::now();
     let base = engine.cut_totals();
+    let cpu_base = own_cpu_ms();
     let mut last_cmd = Instant::now();
     let mut seek_next = true;
     let mut pending = false;
     let (mut seek_ms, mut track_ms) = (Vec::new(), Vec::new());
     while start.elapsed() < Duration::from_secs(secs) {
         std::thread::sleep(Duration::from_millis(20));
-        if ended.swap(false, Ordering::AcqRel) {
-            idx += 1;
-            play(idx, true);
-        }
         if commands {
             if pending && let Some(took) = engine.last_response() {
                 pending = false;
@@ -132,10 +154,9 @@ fn main() {
             if last_cmd.elapsed() > Duration::from_millis(1500) {
                 last_cmd = Instant::now();
                 if seek_next {
-                    engine.seek(20.0 + (idx % 5) as f64 * 11.0);
+                    engine.seek(20.0 + (INDEX.load(Ordering::Acquire) % 5) as f64 * 11.0);
                 } else {
-                    idx += 1;
-                    play(idx, false);
+                    play(INDEX.fetch_add(1, Ordering::AcqRel) + 1, false);
                 }
                 seek_next = !seek_next;
                 pending = true;
@@ -149,11 +170,14 @@ fn main() {
     };
     let (s, tr) = (med(&mut seek_ms), med(&mut track_ms));
     println!(
-        "segs={secs} carga={load}{} cf={cf} eq={eq} norm={norm} | cortes={} ({:.0} ms) | temas={} | adelantar med/max={:.0}/{:.0} ms cambiar={:.0}/{:.0} ms",
+        "segs={secs} carga={load}{} cf={cf} eq={eq} norm={norm} | cortes={} ({:.0} ms) | esperas={} ({:.0} ms) | cpu={:.0} ms/min | temas={} | adelantar med/max={:.0}/{:.0} ms cambiar={:.0}/{:.0} ms",
         if above { " alta" } else { "" },
         t.cuts - base.cuts,
         (t.cut_us - base.cut_us) as f64 / 1000.0,
-        idx + 1,
+        t.waits - base.waits,
+        (t.wait_us - base.wait_us) as f64 / 1000.0,
+        (own_cpu_ms() - cpu_base) * 60.0 / secs as f64,
+        INDEX.load(Ordering::Acquire) + 1,
         s.0, s.1, tr.0, tr.1
     );
 }
