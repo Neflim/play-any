@@ -37,6 +37,16 @@ jobs:
           $nsis = if ($cmd) { $cmd.Source } else { "C:\Program Files (x86)\NSIS\makensis.exe" }
           & $nsis /INPUTCHARSET UTF8 "/DAPP_VERSION=$ver" installer/play-any.nsi
 
+      - name: Keep Windows binaries of test runs (no release)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            target/release/play-any.exe
+            target/release/Play-Any-*-Setup.exe
+          retention-days: 3
+
       - name: Publish Windows Binaries to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
@@ -47,6 +57,8 @@ jobs:
 
   build-android:
     runs-on: ubuntu-latest
+    env:
+      HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -58,7 +70,7 @@ jobs:
           java-version: "17"
 
       - name: Decode Android release keystore
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        if: env.HAS_KEYSTORE == 'true'
         shell: bash
         run: |
           echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > "$RUNNER_TEMP/play-any-release.jks"
@@ -74,6 +86,14 @@ jobs:
           chmod +x gradlew
           ./gradlew testDebugUnitTest assembleRelease --no-daemon
           cp app/build/outputs/apk/release/app-release.apk play-any-android.apk
+
+      - name: Keep Android APK of test runs (no release)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: android/play-any-android.apk
+          retention-days: 3
 
       - name: Publish Android APK to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
