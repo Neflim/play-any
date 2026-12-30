@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- La versión de prueba se instala al lado de la real, con sus propios datos -->
+    <string name="app_name">Play Any Prueba</string>
+    <string name="widget_name">Play Any Prueba · Reproductor</string>
+</resources>

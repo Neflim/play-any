@@ -3,4 +3,11 @@
     <string name="app_name">Play Any</string>
     <string name="widget_name">Play Any · Reproductor</string>
     <string name="widget_description">Controlá tu música Opus/FLAC desde la pantalla de inicio</string>
+    <string name="playback_channel_name">Reproducción</string>
+    <string name="widget_play">Reproducir</string>
+    <string name="widget_pause">Pausar</string>
+    <string name="widget_next">Siguiente</string>
+    <string name="widget_prev">Anterior</string>
+    <string name="widget_like">Agregar a Me gusta</string>
+    <string name="widget_unlike">Quitar de Me gusta</string>
 </resources>

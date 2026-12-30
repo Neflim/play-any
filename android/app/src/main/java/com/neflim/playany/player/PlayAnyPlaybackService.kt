@@ -1,22 +1,34 @@
 package com.neflim.playany.player
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.media.audiofx.Equalizer
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import androidx.annotation.OptIn
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.neflim.playany.MainActivity
+import com.neflim.playany.R
+import com.neflim.playany.data.PlaybackResumeStore
+import com.neflim.playany.data.ResumeItem
 import com.neflim.playany.data.UserStateStore
 import com.neflim.playany.model.EqPreset
 import com.neflim.playany.widget.PlayAnyWidgetProvider
@@ -79,31 +91,46 @@ class PlayAnyPlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var player: ExoPlayer? = null
     private lateinit var store: UserStateStore
+    private lateinit var resumeStore: PlaybackResumeStore
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    /** La cola se recuperó de la última vez y todavía no se tocó Play. */
+    private var restoredAndUntouched = false
+    private var savedWindow: IntRange = IntRange.EMPTY
+    private var currentLiked = false
 
     private val widgetProgressTicker = object : Runnable {
         override fun run() {
             val exo = player ?: return
-            if (exo.isPlaying && PlayAnyWidgetProvider.hasActiveWidgets(applicationContext)) {
-                pushWidgetUpdate(exo)
-                mainHandler.postDelayed(this, 4000L)
-            }
+            if (!exo.isPlaying || !PlayAnyWidgetProvider.hasActiveWidgets(applicationContext)) return
+            // Con la pantalla apagada nadie ve el widget: no se redibuja
+            val screenOn = getSystemService(PowerManager::class.java)?.isInteractive ?: true
+            if (screenOn) pushWidgetUpdate(exo, progressOnly = true)
+            mainHandler.postDelayed(this, WIDGET_TICK_MS)
         }
     }
+
+    private val widgetFullUpdate = Runnable { player?.let { pushWidgetUpdate(it) } }
 
     companion object {
         const val ACTION_TOGGLE_PLAY_PAUSE = "com.neflim.playany.SERVICE_PLAY_PAUSE"
         const val ACTION_NEXT = "com.neflim.playany.SERVICE_NEXT"
         const val ACTION_PREV = "com.neflim.playany.SERVICE_PREV"
-        const val ACTION_TOGGLE_LIKE = "com.neflim.playany.SERVICE_TOGGLE_LIKE"
         const val EXTRA_CODEC = "codec"
         const val EXTRA_COVER_URI = "cover_uri"
+        const val EXTRA_DURATION_MS = "duration_ms"
+        private const val WIDGET_TICK_MS = 4000L
+
+        /** Servicio vivo en este proceso, o null si Android lo cerró. Solo se usa en el hilo principal. */
+        var running: PlayAnyPlaybackService? = null
+            private set
     }
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
         store = UserStateStore(applicationContext)
+        resumeStore = PlaybackResumeStore(applicationContext)
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -115,25 +142,36 @@ class PlayAnyPlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .build()
 
+        restoreLastQueue(exoPlayer)
+
         exoPlayer.addListener(object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 AudioEffectBridge.attachToSession(audioSessionId)
             }
 
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (playWhenReady) restoredAndUntouched = false
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                pushWidgetUpdate(exoPlayer)
-                mainHandler.removeCallbacks(widgetProgressTicker)
-                if (isPlaying) {
-                    mainHandler.postDelayed(widgetProgressTicker, 4000L)
+                refreshWidget()
+                if (!isPlaying) saveProgress(exoPlayer)
+            }
+
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
+                    saveQueue(exoPlayer)
+                    saveProgress(exoPlayer)
                 }
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                pushWidgetUpdate(exoPlayer)
+                refreshWidget()
+                saveProgress(exoPlayer)
             }
 
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
-                pushWidgetUpdate(exoPlayer)
+                refreshWidget()
             }
 
             override fun onPositionDiscontinuity(
@@ -141,8 +179,13 @@ class PlayAnyPlaybackService : MediaSessionService() {
                 newPosition: Player.PositionInfo,
                 reason: Int,
             ) {
-                pushWidgetUpdate(exoPlayer)
+                refreshWidget()
+                saveProgress(exoPlayer)
             }
+
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = saveProgress(exoPlayer)
+
+            override fun onRepeatModeChanged(repeatMode: Int) = saveProgress(exoPlayer)
         })
 
         AudioEffectBridge.attachToSession(exoPlayer.audioSessionId)
@@ -159,50 +202,72 @@ class PlayAnyPlaybackService : MediaSessionService() {
         )
 
         player = exoPlayer
-        mediaSession = MediaSession.Builder(this, exoPlayer)
+        val session = MediaSession.Builder(this, exoPlayer)
             .setSessionActivity(sessionActivity)
             .build()
+        mediaSession = session
+        // Cuando arranca desde el widget no hay ninguna pantalla conectada: hay que registrar
+        // la sesión a mano para que aparezcan la notificación y los controles de bloqueo.
+        addSession(session)
+
+        running = this
+        refreshWidget()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val exo = player
-        when (intent?.action) {
-            ACTION_TOGGLE_PLAY_PAUSE -> {
-                if (exo != null && exo.mediaItemCount > 0) {
-                    if (exo.isPlaying) exo.pause() else exo.play()
-                    pushWidgetUpdate(exo)
-                }
-            }
-            ACTION_NEXT -> {
-                if (exo != null && exo.hasNextMediaItem()) {
-                    exo.seekToNextMediaItem()
-                    exo.play()
-                    pushWidgetUpdate(exo)
-                }
-            }
-            ACTION_PREV -> {
-                if (exo != null) {
-                    if (exo.currentPosition > 3500L) {
-                        exo.seekTo(0L)
-                    } else if (exo.hasPreviousMediaItem()) {
-                        exo.seekToPreviousMediaItem()
-                    }
-                    exo.play()
-                    pushWidgetUpdate(exo)
-                }
-            }
-            ACTION_TOGGLE_LIKE -> {
-                val tid = exo?.currentMediaItem?.mediaId?.toLongOrNull()
-                if (exo != null && tid != null) {
-                    val current = store.load()
-                    val nextLiked = current.likedTrackIds.toMutableSet()
-                    if (!nextLiked.add(tid)) nextLiked.remove(tid)
-                    store.save(current.copy(likedTrackIds = nextLiked))
-                    pushWidgetUpdate(exo)
-                }
+        val action = intent?.action
+        if (action == ACTION_TOGGLE_PLAY_PAUSE || action == ACTION_NEXT || action == ACTION_PREV) {
+            // Android exige pasar a primer plano enseguida al arrancar desde el widget
+            showStartingNotification()
+            handleTransportAction(action)
+            if (player?.playWhenReady != true) {
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                stopSelf()
             }
         }
         return super.onStartCommand(intent, flags, startId)
+    }
+
+    /** Botones del widget. */
+    fun handleTransportAction(action: String) {
+        val exo = player ?: return
+        if (exo.mediaItemCount == 0) return
+        when (action) {
+            ACTION_TOGGLE_PLAY_PAUSE -> if (exo.isPlaying) exo.pause() else exo.prepareIfIdleAndPlay()
+            ACTION_NEXT -> if (exo.hasNextMediaItem()) {
+                exo.seekToNextMediaItem()
+                exo.prepareIfIdleAndPlay()
+            }
+            ACTION_PREV -> {
+                if (exo.currentPosition > 3500L) {
+                    exo.seekTo(0L)
+                } else if (exo.hasPreviousMediaItem()) {
+                    exo.seekToPreviousMediaItem()
+                }
+                exo.prepareIfIdleAndPlay()
+            }
+        }
+        refreshWidget()
+    }
+
+    private fun ExoPlayer.prepareIfIdleAndPlay() {
+        if (playbackState == Player.STATE_IDLE) prepare()
+        play()
+    }
+
+    /** Redibuja el widget y retoma la barra de progreso (junta varios avisos seguidos en uno). */
+    fun refreshWidget() {
+        mainHandler.removeCallbacks(widgetFullUpdate)
+        mainHandler.postDelayed(widgetFullUpdate, 40L)
+        mainHandler.removeCallbacks(widgetProgressTicker)
+        mainHandler.postDelayed(widgetProgressTicker, WIDGET_TICK_MS)
+    }
+
+    @OptIn(UnstableApi::class)
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        // Abrir la app con la última canción en pausa no tiene que dejar una notificación
+        if (restoredAndUntouched) return
+        super.onUpdateNotification(session, startInForegroundRequired)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
@@ -216,7 +281,13 @@ class PlayAnyPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        running = null
         mainHandler.removeCallbacks(widgetProgressTicker)
+        mainHandler.removeCallbacks(widgetFullUpdate)
+        player?.let { exo ->
+            saveProgress(exo)
+            pushWidgetUpdate(exo, stopped = true)
+        }
         AudioEffectBridge.release()
         mediaSession?.run {
             player.release()
@@ -227,25 +298,134 @@ class PlayAnyPlaybackService : MediaSessionService() {
         super.onDestroy()
     }
 
-    private fun pushWidgetUpdate(exo: ExoPlayer) {
+    // ---------------------------------------------------------------- Última cola
+
+    private fun restoreLastQueue(exo: ExoPlayer) {
+        val saved = resumeStore.load() ?: return
+        exo.setMediaItems(saved.items.map { it.toMediaItem() }, saved.index, saved.positionMs)
+        exo.shuffleModeEnabled = saved.shuffle
+        exo.repeatMode = when (saved.repeatMode) {
+            Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_ONE
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ALL
+            else -> Player.REPEAT_MODE_OFF
+        }
+        savedWindow = saved.items.indices
+        restoredAndUntouched = true
+    }
+
+    private fun saveQueue(exo: ExoPlayer) {
+        if (exo.mediaItemCount == 0) return
+        savedWindow = PlaybackResumeStore.windowFor(exo.mediaItemCount, exo.currentMediaItemIndex)
+        resumeStore.saveQueue(savedWindow.mapNotNull { exo.getMediaItemAt(it).toResumeItem() })
+    }
+
+    private fun saveProgress(exo: ExoPlayer) {
+        val item = exo.currentMediaItem ?: return
+        if (exo.currentMediaItemIndex !in savedWindow) saveQueue(exo)
+        resumeStore.saveProgress(
+            index = exo.currentMediaItemIndex - savedWindow.first,
+            itemId = item.mediaId,
+            positionMs = exo.currentPosition,
+            shuffle = exo.shuffleModeEnabled,
+            repeatMode = exo.repeatMode,
+        )
+    }
+
+    private fun MediaItem.toResumeItem(): ResumeItem? {
+        val uri = localConfiguration?.uri?.toString() ?: return null
+        val extras = mediaMetadata.extras
+        return ResumeItem(
+            id = mediaId,
+            uri = uri,
+            title = mediaMetadata.title?.toString().orEmpty(),
+            artist = mediaMetadata.artist?.toString().orEmpty(),
+            album = mediaMetadata.albumTitle?.toString().orEmpty(),
+            codec = extras?.getString(EXTRA_CODEC).orEmpty(),
+            coverUri = extras?.getString(EXTRA_COVER_URI),
+            durationMs = extras?.getLong(EXTRA_DURATION_MS) ?: 0L,
+        )
+    }
+
+    private fun ResumeItem.toMediaItem(): MediaItem {
+        val extras = Bundle().apply {
+            putString(EXTRA_CODEC, codec)
+            putLong(EXTRA_DURATION_MS, durationMs)
+            coverUri?.let { putString(EXTRA_COVER_URI, it) }
+        }
+        return MediaItem.Builder()
+            .setMediaId(id)
+            .setUri(Uri.parse(uri))
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setArtist(artist)
+                    .setAlbumTitle(album)
+                    .setArtworkUri(coverUri?.let { Uri.parse(it) })
+                    .setExtras(extras)
+                    .build()
+            )
+            .build()
+    }
+
+    // ---------------------------------------------------------------- Widget y notificación
+
+    /** Notificación mínima; Media3 la reemplaza por la del reproductor apenas arranca el audio. */
+    @OptIn(UnstableApi::class)
+    private fun showStartingNotification() {
+        val channelId = DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID
+        getSystemService(NotificationManager::class.java)?.let { nm ->
+            if (nm.getNotificationChannel(channelId) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(
+                        channelId,
+                        getString(R.string.playback_channel_name),
+                        NotificationManager.IMPORTANCE_LOW,
+                    )
+                )
+            }
+        }
+        val notification = NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(R.drawable.ic_widget_play)
+            .setContentTitle(getString(R.string.app_name))
+            .setSilent(true)
+            .build()
+        runCatching {
+            ServiceCompat.startForeground(
+                this,
+                DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+            )
+        }
+    }
+
+    private fun pushWidgetUpdate(
+        exo: ExoPlayer,
+        progressOnly: Boolean = false,
+        stopped: Boolean = false,
+    ) {
         val item = exo.currentMediaItem
         val meta = item?.mediaMetadata
         val extras: Bundle? = meta?.extras
         val tid = item?.mediaId?.toLongOrNull()
-        val isLiked = tid != null && tid in store.load().likedTrackIds
-        val snap = WidgetTrackSnapshot(
-            trackId = tid,
-            title = meta?.title?.toString()?.ifBlank { "Play Any" } ?: "Sin reproducción",
-            artist = meta?.artist?.toString()?.ifBlank { "Tocá para elegir una canción" }
-                ?: "Tocá para elegir una canción",
-            codec = extras?.getString(EXTRA_CODEC) ?: "OPUS · FLAC",
-            coverUri = extras?.getString(EXTRA_COVER_URI) ?: meta?.artworkUri?.toString(),
-            isPlaying = exo.isPlaying,
-            liked = isLiked,
-            positionMs = exo.currentPosition.coerceAtLeast(0L),
-            durationMs = exo.duration.coerceAtLeast(0L),
-            hasTrack = item != null,
-        )
-        PlayAnyWidgetProvider.updateAllWidgets(applicationContext, snap)
+        // Leer los me gusta implica abrir todo el estado guardado: solo cuando algo cambió
+        if (!progressOnly) currentLiked = tid != null && tid in store.load().likedTrackIds
+        val snap = if (item == null) {
+            WidgetTrackSnapshot()
+        } else {
+            WidgetTrackSnapshot(
+                trackId = tid,
+                title = meta?.title?.toString().orEmpty().ifBlank { "Sin título" },
+                artist = meta?.artist?.toString().orEmpty().ifBlank { "Artista desconocido" },
+                codec = extras?.getString(EXTRA_CODEC).orEmpty(),
+                coverUri = extras?.getString(EXTRA_COVER_URI) ?: meta?.artworkUri?.toString(),
+                isPlaying = exo.isPlaying && !stopped,
+                liked = currentLiked,
+                positionMs = exo.currentPosition.coerceAtLeast(0L),
+                durationMs = exo.duration.takeIf { it > 0L } ?: extras?.getLong(EXTRA_DURATION_MS) ?: 0L,
+                hasTrack = true,
+            )
+        }
+        PlayAnyWidgetProvider.updateAllWidgets(applicationContext, snap, persist = !progressOnly)
     }
 }

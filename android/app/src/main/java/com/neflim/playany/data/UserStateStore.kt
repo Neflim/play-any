@@ -5,6 +5,9 @@ import com.neflim.playany.model.AndroidPalette
 import com.neflim.playany.model.AndroidUiLayout
 import com.neflim.playany.model.EqPreset
 import com.neflim.playany.model.Playlist
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -156,7 +159,20 @@ class UserStateStore(context: Context) {
         prefs.edit().putString("state_json", root.toString()).apply()
     }
 
+    /** Cambia el me gusta desde fuera de la app (widget) y le avisa a la pantalla abierta. */
+    fun toggleLikeExternally(trackId: Long): Boolean {
+        val current = load()
+        val liked = trackId !in current.likedTrackIds
+        val next = if (liked) current.likedTrackIds + trackId else current.likedTrackIds - trackId
+        save(current.copy(likedTrackIds = next))
+        _externalLikes.tryEmit(trackId to liked)
+        return liked
+    }
+
     companion object {
+        private val _externalLikes = MutableSharedFlow<Pair<Long, Boolean>>(extraBufferCapacity = 16)
+        val externalLikes: SharedFlow<Pair<Long, Boolean>> = _externalLikes.asSharedFlow()
+
         fun normalizeFolderPath(raw: String): String {
             val cleaned = raw
                 .replace('\\', '/')

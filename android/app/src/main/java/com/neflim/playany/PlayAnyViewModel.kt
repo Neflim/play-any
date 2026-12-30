@@ -89,6 +89,9 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
         connectMediaController()
         startPositionTicker()
         viewModelScope.launch {
+            UserStateStore.externalLikes.collect { (trackId, liked) -> applyExternalLike(trackId, liked) }
+        }
+        viewModelScope.launch {
             delay(3000L)
             checkUpdates(silent = true)
         }
@@ -270,7 +273,7 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
             playTrack(_tracks.value.first().id, _tracks.value)
             return
         }
-        if (mc.isPlaying) mc.pause() else mc.play()
+        if (mc.isPlaying) mc.pause() else mc.prepareIfIdleAndPlay()
         syncFromController(mc)
     }
 
@@ -278,7 +281,7 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
         val mc = controller ?: return
         if (mc.hasNextMediaItem()) {
             mc.seekToNextMediaItem()
-            mc.play()
+            mc.prepareIfIdleAndPlay()
             syncFromController(mc)
         }
     }
@@ -290,7 +293,7 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
         } else if (mc.hasPreviousMediaItem()) {
             mc.seekToPreviousMediaItem()
         }
-        mc.play()
+        mc.prepareIfIdleAndPlay()
         syncFromController(mc)
     }
 
@@ -322,7 +325,7 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
         val mc = controller ?: return
         if (index in 0 until mc.mediaItemCount) {
             mc.seekTo(index, 0L)
-            mc.play()
+            mc.prepareIfIdleAndPlay()
             syncFromController(mc)
         }
     }
@@ -342,6 +345,21 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
         updateUserState { it.copy(eqEnabled = enabled, eqPreset = preset) }
     }
 
+    /** La última cola se recupera sin preparar, así que el primer Play tiene que prepararla. */
+    private fun MediaController.prepareIfIdleAndPlay() {
+        if (playbackState == Player.STATE_IDLE) prepare()
+        play()
+    }
+
+    private fun applyExternalLike(trackId: Long, liked: Boolean) {
+        _userState.update { st ->
+            st.copy(likedTrackIds = if (liked) st.likedTrackIds + trackId else st.likedTrackIds - trackId)
+        }
+        _tracks.update { list ->
+            list.map { if (it.id == trackId) it.copy(liked = liked) else it }
+        }
+    }
+
     fun toggleLike(trackId: Long) {
         val wasLiked = trackId in _userState.value.likedTrackIds
         updateUserState { st ->
@@ -352,6 +370,7 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
         _tracks.update { list ->
             list.map { if (it.id == trackId) it.copy(liked = !wasLiked) else it }
         }
+        PlayAnyPlaybackService.running?.refreshWidget()
         showToast(if (wasLiked) "Quitada de Tus Me Gusta" else "Agregada a Tus Me Gusta")
     }
 
@@ -581,6 +600,7 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
     private fun Track.toMediaItem(): MediaItem {
         val extras = Bundle().apply {
             putString(PlayAnyPlaybackService.EXTRA_CODEC, codec)
+            putLong(PlayAnyPlaybackService.EXTRA_DURATION_MS, durationMs)
             effectiveCoverUri?.let { putString(PlayAnyPlaybackService.EXTRA_COVER_URI, it) }
         }
         val meta = MediaMetadata.Builder()
