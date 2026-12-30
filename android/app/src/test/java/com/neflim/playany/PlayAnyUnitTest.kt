@@ -1,5 +1,6 @@
 package com.neflim.playany
 
+import com.neflim.playany.data.CanvasVideoIndex
 import com.neflim.playany.data.LibraryScanner
 import com.neflim.playany.data.UpdateChecker
 import com.neflim.playany.model.AndroidPalette
@@ -86,5 +87,35 @@ class PlayAnyUnitTest {
 
         assertTrue(LibraryScanner.matchesSelectedFolders("Music/", selected, includeSubfolders = false))
         assertFalse(LibraryScanner.matchesSelectedFolders("Music/FLAC/", selected, includeSubfolders = false))
+    }
+}
+
+class CanvasVideoIndexTest {
+    private val index = CanvasVideoIndex(
+        listOf(
+            "Lana Del Rey - West Coast [oKxuiw3iMBE].webm" to "webm",
+            "Lana Del Rey - West Coast [oKxuiw3iMBE].mp4" to "mp4",
+            "Otro Artista - Otro Tema.canvas.mp4" to "otro",
+            "portada.jpg" to "imagen",
+            "Loop.gif" to "gif",
+        )
+    )
+
+    @Test
+    fun matchesByYoutubeIdEvenIfTheNameChanged() {
+        assertEquals("mp4", index.match("cualquier nombre [oKxuiw3iMBE]", "x", "y"))
+    }
+
+    @Test
+    fun matchesByFileNameOrArtistAndTitle() {
+        assertEquals("mp4", index.match("Lana Del Rey - West Coast", "", ""))
+        assertEquals("otro", index.match("01 pista", "Otro Artista", "Otro Tema"))
+        assertEquals("gif", index.match("loop", "", ""))
+    }
+
+    @Test
+    fun ignoresImagesAndSongsWithoutVideo() {
+        assertEquals(null, index.match("portada", "", ""))
+        assertEquals(null, index.match("Tema sin video [aaaaaaaaaaa]", "Alguien", "Tema sin video"))
     }
 }

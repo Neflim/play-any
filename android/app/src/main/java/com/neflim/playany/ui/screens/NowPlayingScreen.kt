@@ -122,8 +122,12 @@ fun FullscreenNowPlayingScreen(
 ) {
     val colors = LocalPlayAnyColors.current
     val context = LocalContext.current
-    var vinylView by remember(startInVinylMode) { mutableStateOf(startInVinylMode) }
-    val showCanvasBg = !vinylView && !track.canvasUri.isNullOrBlank()
+    // Si la canción tiene video se muestra directo; si tocás Vinilo o Canvas, se respeta tu elección
+    var chosenVinyl by remember(startInVinylMode) { mutableStateOf<Boolean?>(null) }
+    var canvasFailed by remember(track.canvasUri) { mutableStateOf(false) }
+    val hasCanvas = !track.canvasUri.isNullOrBlank() && !canvasFailed
+    val vinylView = chosenVinyl ?: (startInVinylMode && !hasCanvas)
+    val showCanvasBg = !vinylView && hasCanvas
 
     Box(
         modifier = Modifier
@@ -136,6 +140,8 @@ fun FullscreenNowPlayingScreen(
                 videoUri = track.canvasUri!!,
                 isPlaying = playback.isPlaying,
                 modifier = Modifier.fillMaxSize(),
+                clip = track.canvasClip,
+                onError = { canvasFailed = true },
             )
             Box(
                 modifier = Modifier
@@ -219,13 +225,13 @@ fun FullscreenNowPlayingScreen(
                         label = "Vinilo",
                         icon = Icons.Rounded.Album,
                         selected = vinylView,
-                        onClick = { vinylView = true },
+                        onClick = { chosenVinyl = true },
                     )
                     PlayerModePill(
-                        label = if (track.canvasUri != null) "Canvas" else "Portada",
+                        label = if (hasCanvas) "Canvas" else "Portada",
                         icon = Icons.Rounded.VideoLibrary,
                         selected = !vinylView,
-                        onClick = { vinylView = false },
+                        onClick = { chosenVinyl = false },
                     )
                 }
 

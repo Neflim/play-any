@@ -2,6 +2,10 @@ package com.neflim.playany.model
 
 import androidx.compose.runtime.Immutable
 
+/** Parte del video que se repite como Canvas. */
+@Immutable
+data class CanvasClip(val startMs: Long, val lengthMs: Long)
+
 @Immutable
 data class Track(
     val id: Long,
@@ -16,6 +20,10 @@ data class Track(
     val albumArtUri: String?,
     val customCoverUri: String? = null,
     val canvasUri: String? = null,
+    /** true si el video salió solo de la carpeta de videos, false si se eligió a mano. */
+    val canvasIsAuto: Boolean = false,
+    val canvasClip: CanvasClip? = null,
+    val fileStem: String = "",
     val liked: Boolean = false,
     val playCount: Int = 0,
     val lastPlayedMs: Long = 0L,

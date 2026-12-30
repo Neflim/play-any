@@ -52,6 +52,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -84,6 +85,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.neflim.playany.BuildConfig
+import com.neflim.playany.data.LibraryScanner
 import com.neflim.playany.data.PersistedUserState
 import com.neflim.playany.model.AndroidPalette
 import com.neflim.playany.model.AndroidUiLayout
@@ -1095,6 +1097,9 @@ fun SettingsScreen(
     onRescan: () -> Unit,
     onCheckUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
+    tracksWithVideo: Int,
+    onPickCanvasFolder: () -> Unit,
+    onRemoveCanvasFolder: () -> Unit,
     bottomPadding: PaddingValues,
 ) {
     val colors = LocalPlayAnyColors.current
@@ -1259,6 +1264,53 @@ fun SettingsScreen(
                         checked = userState.excludeVoiceAndSystemAudio,
                         onCheckedChange = onToggleExcludeJunk,
                         colors = SwitchDefaults.colors(checkedThumbColor = colors.onAccent, checkedTrackColor = colors.accent),
+                    )
+                }
+            }
+        }
+
+        // Videos que acompañan a las canciones
+        item {
+            SettingsCard(title = "Videos en las canciones (Canvas)", icon = Icons.Rounded.VideoLibrary) {
+                Text(
+                    "Elegí una carpeta con videos y Play Any une cada uno con su canción si tienen el mismo nombre " +
+                        "o el mismo [ID] de YouTube. Para traer los de la PC: Configuración → Exportar videos para el celu, " +
+                        "y copiá esa carpeta acá.",
+                    color = colors.textSecondary,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                userState.canvasFolderUri?.let { folder ->
+                    val name = remember(folder) {
+                        LibraryScanner.treeUriToRelativePath(Uri.parse(folder))?.trimEnd('/') ?: "Carpeta elegida"
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                name,
+                                color = colors.textPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text("Canciones con video: $tracksWithVideo", color = colors.accent, fontSize = 12.sp)
+                        }
+                        IconButton(onClick = onRemoveCanvasFolder) {
+                            Icon(Icons.Rounded.Delete, "Quitar carpeta de videos", tint = colors.danger, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+                Button(
+                    onClick = onPickCanvasFolder,
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                    shape = CircleShape,
+                ) {
+                    Text(
+                        if (userState.canvasFolderUri == null) "Elegir carpeta de videos" else "Cambiar carpeta",
+                        fontWeight = FontWeight.Bold,
                     )
                 }
             }

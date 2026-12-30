@@ -201,6 +201,8 @@ object LibraryScanner {
                         albumArtUri = albumArtUri,
                         customCoverUri = userState.customTrackCovers[id],
                         canvasUri = userState.customTrackCanvases[id],
+                        canvasClip = userState.canvasClips[id],
+                        fileStem = displayName.substringBeforeLast('.'),
                         liked = id in userState.likedTrackIds,
                         playCount = userState.playCounts[id] ?: 0,
                         lastPlayedMs = userState.lastPlayedMs[id] ?: 0L,

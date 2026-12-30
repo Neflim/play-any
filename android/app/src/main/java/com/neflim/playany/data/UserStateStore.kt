@@ -3,6 +3,7 @@ package com.neflim.playany.data
 import android.content.Context
 import com.neflim.playany.model.AndroidPalette
 import com.neflim.playany.model.AndroidUiLayout
+import com.neflim.playany.model.CanvasClip
 import com.neflim.playany.model.EqPreset
 import com.neflim.playany.model.Playlist
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -24,6 +25,11 @@ data class PersistedUserState(
     val playlists: List<Playlist> = emptyList(),
     val customTrackCovers: Map<Long, String> = emptyMap(),
     val customTrackCanvases: Map<Long, String> = emptyMap(),
+    /** Carpeta de videos para unir solos con las canciones. */
+    val canvasFolderUri: String? = null,
+    /** Canciones a las que se les quitó un video detectado automáticamente. */
+    val disabledAutoCanvasIds: Set<Long> = emptySet(),
+    val canvasClips: Map<Long, CanvasClip> = emptyMap(),
     val playCounts: Map<Long, Int> = emptyMap(),
     val lastPlayedMs: Map<Long, Long> = emptyMap(),
 )
@@ -70,6 +76,19 @@ class UserStateStore(context: Context) {
                 obj.keys().forEach { k -> k.toLongOrNull()?.let { id -> canvases[id] = obj.getString(k) } }
             }
 
+            val disabledAuto = mutableSetOf<Long>()
+            root.optJSONArray("disabledAutoCanvases")?.let { arr ->
+                for (i in 0 until arr.length()) disabledAuto.add(arr.getLong(i))
+            }
+
+            val clips = mutableMapOf<Long, CanvasClip>()
+            root.optJSONObject("canvasClips")?.let { obj ->
+                obj.keys().forEach { k ->
+                    val clip = obj.optJSONObject(k) ?: return@forEach
+                    k.toLongOrNull()?.let { id -> clips[id] = CanvasClip(clip.optLong("start"), clip.optLong("length")) }
+                }
+            }
+
             val counts = mutableMapOf<Long, Int>()
             root.optJSONObject("playCounts")?.let { obj ->
                 obj.keys().forEach { k -> k.toLongOrNull()?.let { id -> counts[id] = obj.optInt(k, 0) } }
@@ -101,6 +120,9 @@ class UserStateStore(context: Context) {
                 playlists = playlists,
                 customTrackCovers = covers,
                 customTrackCanvases = canvases,
+                canvasFolderUri = root.optString("canvasFolderUri", "").ifBlank { null },
+                disabledAutoCanvasIds = disabledAuto,
+                canvasClips = clips.filterValues { it.lengthMs > 0L },
                 playCounts = counts,
                 lastPlayedMs = lastPlayed,
             )
@@ -147,6 +169,14 @@ class UserStateStore(context: Context) {
         val canObj = JSONObject()
         state.customTrackCanvases.forEach { (k, v) -> canObj.put(k.toString(), v) }
         root.put("customCanvases", canObj)
+
+        root.put("canvasFolderUri", state.canvasFolderUri ?: "")
+        root.put("disabledAutoCanvases", JSONArray().apply { state.disabledAutoCanvasIds.forEach { put(it) } })
+        val clipObj = JSONObject()
+        state.canvasClips.forEach { (k, v) ->
+            clipObj.put(k.toString(), JSONObject().put("start", v.startMs).put("length", v.lengthMs))
+        }
+        root.put("canvasClips", clipObj)
 
         val cntObj = JSONObject()
         state.playCounts.forEach { (k, v) -> cntObj.put(k.toString(), v) }

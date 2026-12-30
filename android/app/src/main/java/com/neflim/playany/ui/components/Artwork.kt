@@ -2,6 +2,7 @@ package com.neflim.playany.ui.components
 
 import android.graphics.Matrix
 import android.net.Uri
+import android.os.Build
 import android.view.TextureView
 import android.view.ViewGroup
 import androidx.compose.foundation.background
@@ -22,7 +23,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,13 +41,24 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
+import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
 import coil.request.ImageRequest
+import com.neflim.playany.model.CanvasClip
 import com.neflim.playany.ui.theme.LocalPlayAnyColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun TrackArtwork(
@@ -152,27 +168,74 @@ fun LoopingCanvasVideo(
     videoUri: String,
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
+    clip: CanvasClip? = null,
+    onError: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    val videoPlayer = remember(videoUri) {
+    val currentOnError by rememberUpdatedState(onError)
+
+    val isGif by produceState<Boolean?>(initialValue = null, videoUri) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { context.contentResolver.getType(Uri.parse(videoUri)) }.getOrNull() == "image/gif"
+        }
+    }
+    if (isGif == null) return
+    if (isGif == true) {
+        val gifLoader = remember {
+            ImageLoader.Builder(context).components {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) add(ImageDecoderDecoder.Factory())
+                else add(GifDecoder.Factory())
+            }.build()
+        }
+        DisposableEffect(gifLoader) { onDispose { gifLoader.shutdown() } }
+        AsyncImage(
+            model = videoUri,
+            imageLoader = gifLoader,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            onError = { currentOnError() },
+            modifier = modifier,
+        )
+        return
+    }
+
+    val videoPlayer = remember(videoUri, clip) {
         ExoPlayer.Builder(context).build().apply {
             volume = 0f
+            // El video va mudo: ni siquiera se decodifica su audio
+            trackSelectionParameters = trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                .build()
             repeatMode = Player.REPEAT_MODE_ONE
-            setMediaItem(MediaItem.fromUri(Uri.parse(videoUri)))
+            val item = MediaItem.Builder().setUri(Uri.parse(videoUri))
+            if (clip != null) {
+                item.setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(clip.startMs)
+                        .setEndPositionMs(clip.startMs + clip.lengthMs)
+                        .build()
+                )
+            }
+            setMediaItem(item.build())
+            addListener(object : Player.Listener {
+                override fun onPlayerError(error: PlaybackException) = currentOnError()
+            })
             prepare()
-            playWhenReady = isPlaying
         }
     }
 
-    LaunchedEffect(isPlaying, videoPlayer) {
-        videoPlayer.playWhenReady = isPlaying
+    // Con la app en segundo plano la música sigue, pero el video se frena para no gastar batería
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val visible = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
+    LaunchedEffect(isPlaying, visible, videoPlayer) {
+        videoPlayer.playWhenReady = isPlaying && visible
     }
 
     DisposableEffect(videoPlayer) {
         onDispose { videoPlayer.release() }
     }
 
-    AndroidView(
+    key(videoPlayer) { AndroidView(
         factory = { ctx ->
             val tv = TextureView(ctx).apply {
                 layoutParams = ViewGroup.LayoutParams(
@@ -205,5 +268,5 @@ fun LoopingCanvasVideo(
             tv
         },
         modifier = modifier,
-    )
+    ) }
 }

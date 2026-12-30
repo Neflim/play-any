@@ -45,6 +45,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Home
@@ -98,6 +100,7 @@ import androidx.core.content.ContextCompat
 import com.neflim.playany.PlayAnyViewModel
 import com.neflim.playany.model.AndroidUiLayout
 import com.neflim.playany.model.Track
+import com.neflim.playany.ui.components.CanvasClipSheet
 import com.neflim.playany.ui.components.CodecBadge
 import com.neflim.playany.ui.components.TrackArtwork
 import com.neflim.playany.ui.screens.ArtistsScreen
@@ -178,6 +181,7 @@ fun PlayAnyApp(
     // Media Pickers (Custom covers & Looping Canvas Videos!)
     var pendingCoverPlaylistId by remember { mutableStateOf<String?>(null) }
     var pendingCoverTrackId by remember { mutableStateOf<Long?>(null) }
+    var clipEditorTrackId by remember { mutableStateOf<Long?>(null) }
     var pendingCanvasTrackId by remember { mutableStateOf<Long?>(null) }
 
     val imagePicker = rememberLauncherForActivityResult(
@@ -205,6 +209,12 @@ fun PlayAnyApp(
         }
     }
 
+    val canvasFolderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        if (uri != null) viewModel.setCanvasFolder(uri)
+    }
+
     val videoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -215,7 +225,10 @@ fun PlayAnyApp(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION,
                 )
             }
-            pendingCanvasTrackId?.let { viewModel.setTrackCanvas(it, uri) }
+            pendingCanvasTrackId?.let {
+                viewModel.setTrackCanvas(it, uri)
+                clipEditorTrackId = it
+            }
         }
         pendingCanvasTrackId = null
     }
@@ -410,6 +423,9 @@ fun PlayAnyApp(
                                 onRescan = { viewModel.scanLibrary(triggerSystemRescan = true) },
                                 onCheckUpdates = { viewModel.checkUpdates(silent = false) },
                                 onInstallUpdate = { viewModel.downloadAndInstallUpdate() },
+                                tracksWithVideo = tracks.count { it.canvasUri != null },
+                                onPickCanvasFolder = { canvasFolderPicker.launch(null) },
+                                onRemoveCanvasFolder = { viewModel.setCanvasFolder(null) },
                                 bottomPadding = contentPad,
                             )
                         }
@@ -586,19 +602,36 @@ fun PlayAnyApp(
                     }
                     SheetActionRow(
                         Icons.Rounded.VideoLibrary,
-                        if (t.canvasUri != null) "Cambiar video Canvas (loop)" else "Agregar video Canvas (10s+ en loop)",
+                        if (t.canvasUri != null) "Cambiar el video de la canción" else "Agregar un video a la canción",
                     ) {
                         pendingCanvasTrackId = t.id
                         menuTrack = null
-                        videoPicker.launch(arrayOf("video/*"))
+                        videoPicker.launch(arrayOf("video/*", "image/gif"))
                     }
                     if (t.canvasUri != null) {
-                        SheetActionRow(Icons.Rounded.VideoLibrary, "Quitar video Canvas", tint = colors.danger) {
+                        SheetActionRow(Icons.Rounded.ContentCut, "Elegir qué parte del video se repite") {
+                            clipEditorTrackId = t.id
+                            menuTrack = null
+                        }
+                        SheetActionRow(Icons.Rounded.Delete, "Quitar el video", tint = colors.danger) {
                             viewModel.setTrackCanvas(t.id, null)
                             menuTrack = null
                         }
                     }
                 }
+            }
+        }
+
+        clipEditorTrackId?.let { id ->
+            tracks.firstOrNull { it.id == id && it.canvasUri != null }?.let { t ->
+                CanvasClipSheet(
+                    track = t,
+                    onSave = {
+                        viewModel.setTrackCanvasClip(t.id, it)
+                        clipEditorTrackId = null
+                    },
+                    onDismiss = { clipEditorTrackId = null },
+                )
             }
         }
 

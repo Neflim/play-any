@@ -1,6 +1,7 @@
 package com.neflim.playany
 
 import android.app.Application
+import android.content.Intent
 import android.content.ComponentName
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -16,12 +17,14 @@ import androidx.media3.session.SessionToken
 import androidx.palette.graphics.Palette
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
+import com.neflim.playany.data.CanvasVideoIndex
 import com.neflim.playany.data.LibraryScanner
 import com.neflim.playany.data.PersistedUserState
 import com.neflim.playany.data.UpdateChecker
 import com.neflim.playany.data.UserStateStore
 import com.neflim.playany.model.AndroidPalette
 import com.neflim.playany.model.AndroidUiLayout
+import com.neflim.playany.model.CanvasClip
 import com.neflim.playany.model.DetectedMusicFolder
 import com.neflim.playany.model.EqPreset
 import com.neflim.playany.model.PlaybackUiState
@@ -73,6 +76,7 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
     private val _updateDownloadProgress = MutableStateFlow<Int?>(null)
     val updateDownloadProgress: StateFlow<Int?> = _updateDownloadProgress.asStateFlow()
 
+    private var canvasVideos: CanvasVideoIndex? = null
     private var cachedApkFile: File? = null
     private var cachedApkVersion: String? = null
 
@@ -198,13 +202,74 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
 
     private suspend fun loadTracksFromStore() {
         val scan = LibraryScanner.scanDeviceTracks(getApplication(), _userState.value)
-        _tracks.value = scan.tracks
+        _tracks.value = scan.tracks.map { withCanvas(it) }
         _detectedFolders.value = scan.detectedFolders
         _isScanning.value = false
         val curId = _playback.value.currentTrackId
         if (curId != null) {
             extractCoverAccent(scan.tracks.firstOrNull { it.id == curId }?.effectiveCoverUri)
         }
+        // La música aparece enseguida; los videos se suman cuando termina de leer su carpeta
+        refreshCanvasVideos()
+    }
+
+    private suspend fun refreshCanvasVideos() {
+        val folder = _userState.value.canvasFolderUri
+        val index = folder?.let { CanvasVideoIndex.fromFolder(getApplication(), it) }
+        if (_userState.value.canvasFolderUri != folder) return
+        canvasVideos = index
+        _tracks.update { list -> list.map { withCanvas(it) } }
+    }
+
+    /** Un video elegido a mano le gana al que se detecta solo, igual que en la PC. */
+    private fun withCanvas(track: Track): Track {
+        val st = _userState.value
+        val manual = st.customTrackCanvases[track.id]
+        val auto = if (manual == null && track.id !in st.disabledAutoCanvasIds) {
+            canvasVideos?.match(track.fileStem, track.artist, track.title)
+        } else {
+            null
+        }
+        return track.copy(
+            canvasUri = manual ?: auto,
+            canvasIsAuto = auto != null,
+            canvasClip = st.canvasClips[track.id],
+        )
+    }
+
+    fun setCanvasFolder(uri: Uri?) {
+        val resolver = getApplication<Application>().contentResolver
+        val previous = _userState.value.canvasFolderUri
+        if (previous != null && previous != uri?.toString()) {
+            runCatching {
+                resolver.releasePersistableUriPermission(Uri.parse(previous), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        if (uri != null) {
+            runCatching { resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        }
+        // Elegir la carpeta de nuevo recupera los videos que se habían quitado
+        updateUserState { it.copy(canvasFolderUri = uri?.toString(), disabledAutoCanvasIds = emptySet()) }
+        viewModelScope.launch {
+            refreshCanvasVideos()
+            val count = _tracks.value.count { it.canvasIsAuto }
+            showToast(
+                when {
+                    uri == null -> "Carpeta de videos quitada"
+                    count == 1 -> "1 canción quedó con video"
+                    count > 1 -> "$count canciones quedaron con video"
+                    else -> "Ningún video coincide con tus canciones"
+                }
+            )
+        }
+    }
+
+    fun setTrackCanvasClip(trackId: Long, clip: CanvasClip?) {
+        updateUserState { st ->
+            st.copy(canvasClips = if (clip == null) st.canvasClips - trackId else st.canvasClips + (trackId to clip))
+        }
+        _tracks.update { list -> list.map { if (it.id == trackId) withCanvas(it) else it } }
+        showToast(if (clip == null) "Se repite el video completo" else "Parte del video guardada")
     }
 
     fun addMusicFolderFromTreeUri(uri: Uri) {
@@ -451,12 +516,17 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
         updateUserState { st ->
             val next = st.customTrackCanvases.toMutableMap()
             if (uri == null) next.remove(trackId) else next[trackId] = uri.toString()
-            st.copy(customTrackCanvases = next)
+            st.copy(
+                customTrackCanvases = next,
+                canvasClips = st.canvasClips - trackId,
+                disabledAutoCanvasIds = if (uri == null) st.disabledAutoCanvasIds + trackId
+                else st.disabledAutoCanvasIds - trackId,
+            )
         }
         _tracks.update { list ->
-            list.map { if (it.id == trackId) it.copy(canvasUri = uri?.toString()) else it }
+            list.map { if (it.id == trackId) withCanvas(it) else it }
         }
-        showToast(if (uri == null) "Canvas quitado" else "Video Canvas asignado en loop")
+        showToast(if (uri == null) "Video quitado de la canción" else "Video agregado a la canción")
     }
 
     fun checkUpdates(silent: Boolean = false) {
