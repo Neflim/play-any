@@ -1,5 +1,7 @@
 use play_any_lib::audio::dsp::AudioDsp;
-use play_any_lib::canvas::{VideoIndex, extract_youtube_id, probe_video, trim_canvas_clip};
+use play_any_lib::canvas::{
+    VideoIndex, export_canvases, extract_youtube_id, probe_video, trim_canvas_clip,
+};
 use play_any_lib::config::{
     find_ffmpeg_binary, is_valid_ui_layout, is_valid_ui_palette, migrate_legacy_theme,
 };
@@ -145,6 +147,32 @@ fn verifies_youtube_id_and_canvas_auto_matching() {
 
     let matched = idx.match_for_track(Some("a5uQMwRMHcs"), "Other Name [a5uQMwRMHcs]");
     assert_eq!(matched, Some(video_path));
+}
+
+#[test]
+fn exports_canvases_with_the_song_file_name() {
+    let base = std::env::temp_dir().join(format!("play_any_export_{}", std::process::id()));
+    let dest = base.join("celu");
+    fs::create_dir_all(&base).unwrap();
+    let video = base.join("a1b2c3.MP4");
+    fs::write(&video, b"video").unwrap();
+    let song = Path::new("Musica").join("Artista - Tema [dQw4w9WgXcQ].opus");
+    let items = vec![
+        (video.clone(), song.clone()),
+        (base.join("no-existe.mp4"), Path::new("Otro.flac").to_path_buf()),
+    ];
+
+    let first = export_canvases(&items, &dest).unwrap();
+    assert_eq!((first.copied, first.already_there, first.failed), (1, 0, 1));
+    assert_eq!(first.total_bytes, 5);
+    assert_eq!(
+        fs::read(dest.join("Artista - Tema [dQw4w9WgXcQ].mp4")).unwrap(),
+        b"video"
+    );
+
+    let again = export_canvases(&items[..1], &dest).unwrap();
+    assert_eq!((again.copied, again.already_there), (0, 1));
+    fs::remove_dir_all(&base).unwrap();
 }
 
 #[test]

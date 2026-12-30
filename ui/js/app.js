@@ -5,6 +5,7 @@ import {
   getTrack,
   getCurrentTrack,
   formatTime,
+  formatBytes,
   escapeHtml,
   navigate,
   canGoBack,
@@ -991,6 +992,20 @@ const callbacks = {
       }
     } catch (e) {
       toast(`Error al agregar carpeta: ${e}`, "err");
+    }
+  },
+
+  async exportCanvases() {
+    try {
+      const res = await invoke("export_canvases_for_phone");
+      if (!res) return;
+      const parts = [];
+      if (res.copied) parts.push(`${res.copied} copiados (${formatBytes(res.total_bytes)})`);
+      if (res.already_there) parts.push(`${res.already_there} ya estaban`);
+      if (res.failed) parts.push(`${res.failed} no se pudieron copiar`);
+      toast(`Videos para el celu: ${parts.join(" · ")}`, res.failed ? "err" : undefined);
+    } catch (e) {
+      toast(`No se pudieron exportar los videos: ${e}`, "err");
     }
   },
 

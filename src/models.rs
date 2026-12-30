@@ -168,3 +168,12 @@ pub struct DownloadProgressEvent {
     pub percent: f32,
     pub detail: String,
 }
+
+/// Resultado de exportar los Canvas para el celu.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CanvasExportSummary {
+    pub copied: usize,
+    pub already_there: usize,
+    pub failed: usize,
+    pub total_bytes: u64,
+}

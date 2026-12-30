@@ -14,7 +14,7 @@ pub mod webview_power;
 
 use crate::audio::engine::EngineInitOptions;
 use crate::audio::AudioEngine;
-use crate::canvas::{attach_canvas_direct, probe_video, trim_canvas_clip};
+use crate::canvas::{attach_canvas_direct, export_canvases, probe_video, trim_canvas_clip};
 use crate::config::{
     AppConfig, detect_download_any, is_valid_ui_layout, is_valid_ui_palette, push_unique_dir,
     set_download_any_audio_format,
@@ -26,7 +26,7 @@ use crate::library::{FolderWatcher, LibraryStore};
 use crate::media_keys::OsMediaControls;
 use crate::taskbar_thumb::{TaskbarThumbToolbar, ThumbAction};
 use crate::models::{
-    CanvasTrimRequest, LibrarySnapshot, PlaybackStatus, Playlist, QuickDownloadRequest, RepeatMode,
+    CanvasExportSummary, CanvasTrimRequest, LibrarySnapshot, PlaybackStatus, Playlist, QuickDownloadRequest, RepeatMode,
     Track, UpdateCheckResult, VideoProbeInfo,
 };
 use http::{Response, StatusCode};
@@ -1210,6 +1210,42 @@ fn clear_track_canvas(state: State<'_, Arc<AppState>>, track_id: String) -> Libr
     snap
 }
 
+/// Copia todos los Canvas a una carpeta elegida, con nombres que el celu reconoce.
+#[tauri::command]
+async fn export_canvases_for_phone(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<CanvasExportSummary>, String> {
+    let items: Vec<(PathBuf, PathBuf)> = state
+        .library
+        .lock()
+        .tracks
+        .iter()
+        .filter_map(|t| {
+            let video = t.canvas_path.as_ref()?;
+            Some((PathBuf::from(video), PathBuf::from(&t.path)))
+        })
+        .collect();
+    if items.is_empty() {
+        return Err("Todavía no hay canciones con Canvas".to_string());
+    }
+
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Elegí dónde guardar los videos para el celu")
+        .blocking_pick_folder();
+    let Some(folder) = picked else {
+        return Ok(None);
+    };
+    let dest = PathBuf::from(folder.to_string());
+    tauri::async_runtime::spawn_blocking(move || export_canvases(&items, &dest))
+        .await
+        .map_err(|e| format!("Error interno al exportar: {e}"))?
+        .map(Some)
+        .map_err(|e| format!("{e:#}"))
+}
+
 // ======================= Quick Download via Download Any Runtime =======================
 
 #[tauri::command]
@@ -2201,6 +2237,7 @@ pub fn run() {
             trim_and_set_canvas,
             attach_canvas_direct_cmd,
             clear_track_canvas,
+            export_canvases_for_phone,
             quick_download_track,
             set_mini_player,
             set_download_any_format,

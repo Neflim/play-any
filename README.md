@@ -28,12 +28,12 @@ Desde [GitHub Releases](https://github.com/Neflim/play-any/releases/latest):
   - **Ecualizador gráfico de 10 bandas** con 6 presets + limitador suave, **normalización opcional**, **crossfade equal-power** y controles multimedia de Windows (`souvlaki`, compatible con **Mezcladora**).
 - **Personalización, Canvas y Escritorio**:
   - Portadas personalizadas para Playlists, Artistas y Canciones + collage 2×2 automático, selección múltiple (`Ctrl+Clic` / `Shift+Clic`), Drag & Drop y sugerencias de recientes.
-  - **Canvas en loop (10s+)** con Modo Cine (`F`) y Estudio de Canvas vía `ffmpeg` de Download Any, **Mini-reproductor flotante** (`Ctrl+M`), **Discord Rich Presence**, **Descarga rápida** y **Actualizador en 1 clic**.
+  - **Canvas en loop (10s+)** con Modo Cine (`F`) y Estudio de Canvas vía `ffmpeg` de Download Any, **exportación de los videos para el celu**, **Mini-reproductor flotante** (`Ctrl+M`), **Discord Rich Presence**, **Descarga rápida** y **Actualizador en 1 clic**.
 
 ### Play Any para Android (`android/`)
-- **Widget 4×2 completo (v1.0.0)**: redimensionable con portada grande, insignia de códec, título/artista, botón **Me gusta**, barra de progreso + tiempos, controles *Anterior · Play/Pausa · Siguiente* y botón **Agregar widget a mi pantalla** en 1 toque desde *Configuración*.
+- **Widget 4×2 completo (v1.0.0)**: redimensionable con portada grande, insignia de códec, título/artista, botón **Me gusta**, barra de progreso + tiempos, controles *Anterior · Play/Pausa · Siguiente* que retoman la última canción aunque Android haya cerrado la app, 5 diseños que se adaptan al tamaño y botón **Agregar widget a mi pantalla** en 1 toque desde *Configuración*.
 - **Reproductor Vinilo Retro táctil**: disco giratorio a 33⅓ RPM con inercia real, brazo animado y barra circular de 270° con scrubbing sobre el anillo o girando la portada.
-- **4 diseños móviles × 8 gamas de colores** (incluida *Camaleón*), **selector nativo de carpetas** con filtro estricto de solo audio (ignora notas de voz de WhatsApp y videos), ecualizador con 6 presets, playlists, Canvas en bucle y **actualización automática en 1 toque** con firma release permanente.
+- **4 diseños móviles × 8 gamas de colores** (incluida *Camaleón*), **selector nativo de carpetas** con filtro estricto de solo audio (ignora notas de voz de WhatsApp y videos), ecualizador con 6 presets, playlists, **videos en las canciones (Canvas)** unidos solos desde una carpeta por nombre o ID de YouTube y con recorte de la parte que se repite, y **actualización automática en 1 toque** con firma release permanente.
 
 ## Atajos de teclado (PC)
 

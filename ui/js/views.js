@@ -985,6 +985,14 @@ function renderSettingsView() {
 
         <div class="toggle-row">
           <div>
+            <div style="font-size:13px;font-weight:700;">Exportar videos para el celu</div>
+            <div style="font-size:12px;color:var(--text-secondary);">Copia los Canvas de tus canciones a una carpeta. Pasala al celu y elegila en Play Any Android → Config → Videos en las canciones.</div>
+          </div>
+          <button class="btn-secondary" id="settings-export-canvas">${Icons.canvas}<span>Exportar</span></button>
+        </div>
+
+        <div class="toggle-row">
+          <div>
             <div style="font-size:13px;font-weight:700;">Sincronizar carpeta de Download Any</div>
             <div style="font-size:12px;color:var(--text-secondary);">Mantiene siempre incluida la carpeta de salida de Download Any.</div>
           </div>
@@ -1360,6 +1368,7 @@ function bindMainViewEvents(container, callbacks) {
   container.querySelector("#empty-add-folder")?.addEventListener("click", () => callbacks.addFolder());
   container.querySelector("#empty-quick-dl")?.addEventListener("click", () => callbacks.openQuickDownload());
   container.querySelector("#settings-add-folder")?.addEventListener("click", () => callbacks.addFolder());
+  container.querySelector("#settings-export-canvas")?.addEventListener("click", () => callbacks.exportCanvases());
   container.querySelector("#settings-rescan")?.addEventListener("click", () => callbacks.rescanLibrary());
   container.querySelector("#settings-open-eq")?.addEventListener("click", () => callbacks.openEqModal());
   container.querySelector("#banner-switch-opus")?.addEventListener("click", () => callbacks.setDownloadAnyFormat("Opus"));

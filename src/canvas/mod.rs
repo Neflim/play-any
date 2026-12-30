@@ -1,7 +1,7 @@
 use crate::config::{AppConfig, find_ffmpeg_binary, find_ffprobe_binary};
-use crate::models::{CanvasTrimRequest, VideoProbeInfo};
+use crate::models::{CanvasExportSummary, CanvasTrimRequest, VideoProbeInfo};
 use anyhow::{Context, Result, bail};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -300,4 +300,48 @@ pub fn remove_cached_canvas(track_id: &str) {
             let _ = fs::remove_file(p);
         }
     }
+}
+
+/// Copia los Canvas a `dest` con el nombre del archivo de cada canción, para que Play Any
+/// en el celu los una solos. Recibe pares (video, ruta de la canción).
+pub fn export_canvases(items: &[(PathBuf, PathBuf)], dest: &Path) -> Result<CanvasExportSummary> {
+    fs::create_dir_all(dest).context("No se pudo crear la carpeta de destino")?;
+    let mut summary = CanvasExportSummary::default();
+    let mut used = HashSet::new();
+
+    for (video, song) in items {
+        let (Some(stem), Some(ext)) = (
+            song.file_stem().and_then(|s| s.to_str()),
+            video.extension().and_then(|e| e.to_str()),
+        ) else {
+            summary.failed += 1;
+            continue;
+        };
+        let name = format!("{stem}.{}", ext.to_ascii_lowercase());
+        // Windows no distingue mayúsculas en los nombres de archivo
+        if !used.insert(name.to_lowercase()) {
+            continue;
+        }
+        let Ok(source_len) = fs::metadata(video).map(|m| m.len()) else {
+            summary.failed += 1;
+            continue;
+        };
+        let target = dest.join(&name);
+        // Ya estaba exportado (o el destino es la misma carpeta del video)
+        if fs::metadata(&target).is_ok_and(|m| m.len() == source_len) {
+            summary.already_there += 1;
+            continue;
+        }
+        match fs::copy(video, &target) {
+            Ok(bytes) => {
+                summary.copied += 1;
+                summary.total_bytes += bytes;
+            }
+            Err(_) => {
+                let _ = fs::remove_file(&target);
+                summary.failed += 1;
+            }
+        }
+    }
+    Ok(summary)
 }
