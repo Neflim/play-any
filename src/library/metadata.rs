@@ -8,6 +8,7 @@ use lofty::tag::{Accessor, ItemKey};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -119,6 +120,27 @@ fn cache_cover_bytes(track_id: &str, mime: Option<&MimeType>, data: &[u8]) -> bo
     };
     let dest = dir.join(format!("{track_id}.{ext}"));
     fs::write(dest, data).is_ok()
+}
+
+/// Así empieza la descripción de las canciones "solo audio" de YouTube Music.
+pub const AUDIO_ONLY_MARK: &str = "Provided to YouTube by";
+
+/// yt-dlp guarda la descripción del video en el archivo: así se reconocen las canciones de
+/// YouTube Music que son solo la tapa quieta, sin volver a consultar a YouTube.
+pub fn is_audio_only_upload(path: &Path) -> bool {
+    // En MP3 la descripción va en un campo propio que lofty no expone: se busca en la cabecera
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp3")) {
+        let mut head = Vec::new();
+        return fs::File::open(path)
+            .and_then(|f| f.take(1024 * 1024).read_to_end(&mut head))
+            .is_ok_and(|_| head.windows(AUDIO_ONLY_MARK.len()).any(|w| w == AUDIO_ONLY_MARK.as_bytes()));
+    }
+    let Some(file) = Probe::open(path).ok().and_then(|p| p.read().ok()) else {
+        return false;
+    };
+    file.tags().iter().any(|tag| {
+        tag.get_string(ItemKey::Description).is_some_and(|d| d.starts_with(AUDIO_ONLY_MARK))
+    })
 }
 
 pub fn read_track_metadata(path: &Path) -> Option<Track> {

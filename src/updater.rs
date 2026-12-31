@@ -1,5 +1,6 @@
 use crate::config::AppConfig;
 use crate::models::{UpdateCheckResult, UpdateProgressEvent};
+use crate::process::hidden_command;
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,20 +9,6 @@ use std::process::{Command, Stdio};
 const GITHUB_OWNER: &str = "Neflim";
 const GITHUB_REPO: &str = "play-any";
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-#[cfg(windows)]
-fn hidden_command(program: &str) -> Command {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut cmd = Command::new(program);
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd
-}
-
-#[cfg(not(windows))]
-fn hidden_command(program: &str) -> Command {
-    Command::new(program)
-}
 
 fn curl_program() -> &'static str {
     if cfg!(windows) { "curl.exe" } else { "curl" }

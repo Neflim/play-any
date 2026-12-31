@@ -15,7 +15,7 @@ export const state = {
     ffmpeg_path: null,
     ytdlp_available: false,
     media_base_url: "http://media.localhost",
-    app_version: "1.0.6",
+    app_version: "1.0.7",
   },
   config: {
     folders: [],
@@ -212,4 +212,21 @@ export function goForward() {
   state.historyIndex += 1;
   state.view = { ...state.history[state.historyIndex] };
   return true;
+}
+
+/** Fila de configuración: título, descripción y un control a la derecha (interruptor por defecto). */
+export function toggleRow({ id, on, title, desc, control, disabled = false }) {
+  return `
+    <div class="toggle-row">
+      <div>
+        <div style="font-size:13px;font-weight:700;">${title}</div>
+        <div style="font-size:12px;color:var(--text-secondary);">${desc}</div>
+      </div>
+      ${control || `<button id="${id}" class="switch ${on ? "on" : ""}" role="switch" aria-checked="${Boolean(on)}" aria-label="${title}" ${disabled ? "disabled" : ""}></button>`}
+    </div>`;
+}
+
+/** Ancho de una barra de progreso; nunca queda vacía, para que se note que arrancó. */
+export function progressWidth(percent) {
+  return `${Math.min(100, Math.max(2, percent))}%`;
 }

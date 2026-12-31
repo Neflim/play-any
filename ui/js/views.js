@@ -13,6 +13,8 @@ import {
   escapeHtml,
   codecClass,
   getFilteredTracks,
+  progressWidth,
+  toggleRow,
 } from "./state.js";
 
 function greetingText() {
@@ -806,21 +808,19 @@ function renderSettingsView() {
           <button class="btn-primary" id="settings-open-eq">${Icons.sliders}<span>Abrir Ecualizador y Audio</span></button>
         </div>
 
-        <div class="toggle-row">
-          <div>
-            <div style="font-size:13px;font-weight:700;">Discord Rich Presence</div>
-            <div style="font-size:12px;color:var(--text-secondary);">Muestra lo que estás escuchando en Play Any en tu perfil de Discord.</div>
-          </div>
-          <button id="toggle-discord-rpc" class="switch ${cfg.discord_rpc_enabled ? "on" : ""}" role="switch"></button>
-        </div>
+        ${toggleRow({
+          id: "toggle-discord-rpc",
+          on: cfg.discord_rpc_enabled,
+          title: "Discord Rich Presence",
+          desc: "Muestra lo que estás escuchando en Play Any en tu perfil de Discord.",
+        })}
 
-        <div class="toggle-row">
-          <div>
-            <div style="font-size:13px;font-weight:700;">Minimizar a la bandeja al cerrar</div>
-            <div style="font-size:12px;color:var(--text-secondary);">Al cerrar la ventana sigue sonando junto al reloj de Windows (System Tray).</div>
-          </div>
-          <button id="toggle-minimize-tray" class="switch ${cfg.minimize_to_tray ? "on" : ""}" role="switch"></button>
-        </div>
+        ${toggleRow({
+          id: "toggle-minimize-tray",
+          on: cfg.minimize_to_tray,
+          title: "Minimizar a la bandeja al cerrar",
+          desc: "Al cerrar la ventana sigue sonando junto al reloj de Windows (System Tray).",
+        })}
       </div>
 
       <!-- ACTUALIZACIONES -->
@@ -829,7 +829,7 @@ function renderSettingsView() {
         <div class="spec-grid">
           <div class="spec-item">
             <div class="spec-label">Versión instalada</div>
-            <div class="spec-val">v${escapeHtml(lib.app_version || "1.0.6")}</div>
+            <div class="spec-val">v${escapeHtml(lib.app_version || "1.0.7")}</div>
           </div>
           <div class="spec-item">
             <div class="spec-label">Estado</div>
@@ -866,7 +866,7 @@ function renderSettingsView() {
           <div style="display:flex;flex-direction:column;gap:6px;">
             <div style="font-size:12px;color:var(--text-secondary);">${escapeHtml(prog.detail)}</div>
             <div class="update-progress-bar">
-              <div class="update-progress-fill" style="width:${Math.min(100, Math.max(5, prog.percent))}%;"></div>
+              <div class="update-progress-fill" style="width:${progressWidth(prog.percent)};"></div>
             </div>
           </div>
         `
@@ -892,13 +892,12 @@ function renderSettingsView() {
           }
         </div>
 
-        <div class="toggle-row">
-          <div>
-            <div style="font-size:13px;font-weight:700;">Buscar actualizaciones al iniciar</div>
-            <div style="font-size:12px;color:var(--text-secondary);">Te avisa con un botón arriba apenas salga una versión nueva.</div>
-          </div>
-          <button id="toggle-auto-updates" class="switch ${cfg.auto_check_updates ? "on" : ""}" role="switch"></button>
-        </div>
+        ${toggleRow({
+          id: "toggle-auto-updates",
+          on: cfg.auto_check_updates,
+          title: "Buscar actualizaciones al iniciar",
+          desc: "Te avisa con un botón arriba apenas salga una versión nueva.",
+        })}
       </div>
 
       <!-- DISEÑOS DE INTERFAZ (ARQUITECTURA REAL) -->
@@ -975,37 +974,32 @@ function renderSettingsView() {
             : ""
         }
 
-        <div class="toggle-row">
-          <div>
-            <div style="font-size:13px;font-weight:700;">Auto-detectar Canvas por ID de YouTube</div>
-            <div style="font-size:12px;color:var(--text-secondary);">Si descargaste el audio y el video con el mismo [ID], los vincula solos.</div>
-          </div>
-          <button id="toggle-auto-canvas" class="switch ${cfg.auto_match_canvas_by_id ? "on" : ""}" role="switch"></button>
-        </div>
+        ${toggleRow({
+          id: "toggle-auto-canvas",
+          on: cfg.auto_match_canvas_by_id,
+          title: "Auto-detectar Canvas por ID de YouTube",
+          desc: "Si descargaste el audio y el video con el mismo [ID], los vincula solos.",
+        })}
 
-        <div class="toggle-row">
-          <div>
-            <div style="font-size:13px;font-weight:700;">Dejar los videos listos para el celu</div>
-            <div style="font-size:12px;color:var(--text-secondary);">Guarda una copia de cada Canvas en la carpeta <b>Canvas</b> de tu música, con el nombre de su canción. Al pasar tu música al celu, los videos van incluidos.</div>
-          </div>
-          <button id="toggle-music-canvas" class="switch ${cfg.canvas_in_music_folder ? "on" : ""}" role="switch"></button>
-        </div>
+        ${toggleRow({
+          id: "toggle-music-canvas",
+          on: cfg.canvas_in_music_folder,
+          title: "Dejar los videos listos para el celu",
+          desc: "Guarda una copia de cada Canvas en la carpeta <b>Canvas</b> de tu música, con el nombre de su canción. Al pasar tu música al celu, los videos van incluidos.",
+        })}
 
-        <div class="toggle-row">
-          <div>
-            <div style="font-size:13px;font-weight:700;">Exportar videos a otra carpeta</div>
-            <div style="font-size:12px;color:var(--text-secondary);">Copia todos los Canvas donde elijas. En el celu, elegí esa carpeta en Config → Videos en las canciones.</div>
-          </div>
-          <button class="btn-secondary" id="settings-export-canvas">${Icons.canvas}<span>Exportar</span></button>
-        </div>
+        ${toggleRow({
+          control: `<button class="btn-secondary" id="settings-export-canvas">${Icons.canvas}<span>Exportar</span></button>`,
+          title: "Exportar videos a otra carpeta",
+          desc: "Copia todos los Canvas donde elijas. En el celu, elegí esa carpeta en Config → Videos en las canciones.",
+        })}
 
-        <div class="toggle-row">
-          <div>
-            <div style="font-size:13px;font-weight:700;">Sincronizar carpeta de Download Any</div>
-            <div style="font-size:12px;color:var(--text-secondary);">Mantiene siempre incluida la carpeta de salida de Download Any.</div>
-          </div>
-          <button id="toggle-sync-da" class="switch ${cfg.sync_download_any_folder ? "on" : ""}" role="switch"></button>
-        </div>
+        ${toggleRow({
+          id: "toggle-sync-da",
+          on: cfg.sync_download_any_folder,
+          title: "Sincronizar carpeta de Download Any",
+          desc: "Mantiene siempre incluida la carpeta de salida de Download Any.",
+        })}
       </div>
 
       <!-- CARPETAS DE BIBLIOTECA -->

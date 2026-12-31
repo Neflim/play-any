@@ -8,6 +8,7 @@ pub mod jump_list;
 pub mod library;
 pub mod media_keys;
 pub mod models;
+pub mod process;
 pub mod taskbar_thumb;
 pub mod updater;
 pub mod webview_power;
@@ -23,7 +24,7 @@ use crate::config::{
 };
 use crate::discord_rpc::DiscordRpc;
 use crate::downloader::{
-    DownloadCancel, download_canvas, inspect_playlist, run_quick_download,
+    CanvasSong, DownloadCancel, download_canvas, inspect_playlist, run_quick_download,
 };
 use crate::library::metadata::find_cached_cover;
 use crate::library::{FolderWatcher, LibraryStore};
@@ -31,8 +32,8 @@ use crate::media_keys::OsMediaControls;
 use crate::taskbar_thumb::{TaskbarThumbToolbar, ThumbAction};
 use crate::models::{
     CanvasExportSummary, CanvasTrimRequest, DownloadProgressEvent, LibrarySnapshot,
-    PlaybackStatus, Playlist, PlaylistDownloadRequest, PlaylistDownloadSummary, PlaylistFailure,
-    PlaylistInfo, QuickDownloadRequest, RepeatMode,
+    PlaybackStatus, Playlist, PlaylistDownloadRequest, PlaylistDownloadSummary, PlaylistEntry,
+    PlaylistFailure, PlaylistInfo, QuickDownloadRequest, RepeatMode,
     Track, UpdateCheckResult, VideoProbeInfo,
 };
 use http::{Response, StatusCode};
@@ -44,7 +45,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
@@ -78,6 +79,8 @@ pub struct AppState {
     quitting: AtomicBool,
     downloading: AtomicBool,
     download_cancel: DownloadCancel,
+    /// Una sincronización a la vez: dos copiando el mismo video se pisarían
+    canvas_sync: Mutex<()>,
 }
 
 impl AppState {
@@ -109,6 +112,7 @@ impl AppState {
             quitting: AtomicBool::new(false),
             downloading: AtomicBool::new(false),
             download_cancel: DownloadCancel::default(),
+            canvas_sync: Mutex::new(()),
         }
     }
 
@@ -298,6 +302,7 @@ impl AppState {
             return None;
         }
         let dir = cfg.music_canvas_dir()?;
+        let _guard = self.canvas_sync.lock();
         export_canvases(&self.canvas_pairs(true), &dir).ok()
     }
 
@@ -306,12 +311,23 @@ impl AppState {
         self.library.lock().snapshot(&cfg, Self::media_base_url())
     }
 
-    fn emit_library(&self) {
+    /// Avisa a las ventanas que cambió la biblioteca y devuelve cómo quedó.
+    fn publish_library(&self) -> LibrarySnapshot {
+        let snap = self.library_snapshot();
         if let Some(ref handle) = *self.app_handle.lock() {
-            let cfg = self.config.lock().clone();
-            let snap = self.library.lock().snapshot(&cfg, Self::media_base_url());
-            let _ = handle.emit("library-updated", snap);
+            let _ = handle.emit("library-updated", &snap);
         }
+        snap
+    }
+
+    fn emit_library(&self) {
+        self.publish_library();
+    }
+
+    /// Asigna el Canvas a la canción y actualiza su copia en la carpeta de música.
+    fn attach_canvas(&self, track_id: &str, canvas: PathBuf) {
+        self.library.lock().set_custom_canvas(track_id, canvas);
+        self.sync_music_canvases();
     }
 
     fn start_track_at_index(
@@ -604,11 +620,7 @@ fn pick_pseudo_random_index(len: usize, exclude: usize) -> usize {
 
 #[tauri::command]
 fn get_library(state: State<'_, Arc<AppState>>) -> LibrarySnapshot {
-    let cfg = state.config.lock().clone();
-    state
-        .library
-        .lock()
-        .snapshot(&cfg, AppState::media_base_url())
+    state.library_snapshot()
 }
 
 #[tauri::command]
@@ -651,11 +663,7 @@ async fn add_music_folder(
     let cfg = state.config.lock().clone();
     state.library.lock().rescan(&cfg);
     state.rebuild_watcher();
-    let snap = state
-        .library
-        .lock()
-        .snapshot(&cfg, AppState::media_base_url());
-    Ok(Some(snap))
+    Ok(Some(state.library_snapshot()))
 }
 
 #[tauri::command]
@@ -677,10 +685,7 @@ fn remove_music_folder(state: State<'_, Arc<AppState>>, folder: String) -> Libra
     let cfg = state.config.lock().clone();
     state.library.lock().rescan(&cfg);
     state.rebuild_watcher();
-    state
-        .library
-        .lock()
-        .snapshot(&cfg, AppState::media_base_url())
+    state.library_snapshot()
 }
 
 // ======================= Playback, Queue & Audio DSP Commands =======================
@@ -941,11 +946,7 @@ fn update_track_metadata(
         .library
         .lock()
         .update_track_metadata(&track_id, title, artist, album);
-    let cfg = state.config.lock().clone();
-    state
-        .library
-        .lock()
-        .snapshot(&cfg, AppState::media_base_url())
+    state.library_snapshot()
 }
 
 #[tauri::command]
@@ -1069,25 +1070,13 @@ async fn pick_playlist_cover(
         .lock()
         .set_playlist_cover(&playlist_id, &img_path)
         .map_err(|e| format!("{e:#}"))?;
-    let cfg = state.config.lock().clone();
-    let snap = state
-        .library
-        .lock()
-        .snapshot(&cfg, AppState::media_base_url());
-    state.emit_library();
-    Ok(Some(snap))
+    Ok(Some(state.publish_library()))
 }
 
 #[tauri::command]
 fn clear_playlist_cover(state: State<'_, Arc<AppState>>, playlist_id: String) -> LibrarySnapshot {
     state.library.lock().clear_playlist_cover(&playlist_id);
-    let cfg = state.config.lock().clone();
-    let snap = state
-        .library
-        .lock()
-        .snapshot(&cfg, AppState::media_base_url());
-    state.emit_library();
-    snap
+    state.publish_library()
 }
 
 #[tauri::command]
@@ -1104,25 +1093,13 @@ async fn pick_artist_cover(
         .lock()
         .set_artist_cover(&artist_name, &img_path)
         .map_err(|e| format!("{e:#}"))?;
-    let cfg = state.config.lock().clone();
-    let snap = state
-        .library
-        .lock()
-        .snapshot(&cfg, AppState::media_base_url());
-    state.emit_library();
-    Ok(Some(snap))
+    Ok(Some(state.publish_library()))
 }
 
 #[tauri::command]
 fn clear_artist_cover(state: State<'_, Arc<AppState>>, artist_name: String) -> LibrarySnapshot {
     state.library.lock().clear_artist_cover(&artist_name);
-    let cfg = state.config.lock().clone();
-    let snap = state
-        .library
-        .lock()
-        .snapshot(&cfg, AppState::media_base_url());
-    state.emit_library();
-    snap
+    state.publish_library()
 }
 
 #[tauri::command]
@@ -1139,25 +1116,13 @@ async fn pick_track_cover(
         .lock()
         .set_track_cover(&track_id, &img_path)
         .map_err(|e| format!("{e:#}"))?;
-    let cfg = state.config.lock().clone();
-    let snap = state
-        .library
-        .lock()
-        .snapshot(&cfg, AppState::media_base_url());
-    state.emit_library();
-    Ok(Some(snap))
+    Ok(Some(state.publish_library()))
 }
 
 #[tauri::command]
 fn clear_track_cover(state: State<'_, Arc<AppState>>, track_id: String) -> LibrarySnapshot {
     state.library.lock().clear_track_cover(&track_id);
-    let cfg = state.config.lock().clone();
-    let snap = state
-        .library
-        .lock()
-        .snapshot(&cfg, AppState::media_base_url());
-    state.emit_library();
-    snap
+    state.publish_library()
 }
 
 // ======================= Canvas Commands =======================
@@ -1198,18 +1163,8 @@ async fn trim_and_set_canvas(
         .map_err(|e| format!("Error interno al recortar Canvas: {e}"))?
         .map_err(|e| format!("{e:#}"))?;
 
-    state
-        .library
-        .lock()
-        .set_custom_canvas(&track_id, saved_path);
-    state.sync_music_canvases();
-    let cfg = state.config.lock().clone();
-    let snap = state
-        .library
-        .lock()
-        .snapshot(&cfg, AppState::media_base_url());
-    state.emit_library();
-    Ok(snap)
+    state.attach_canvas(&track_id, saved_path);
+    Ok(state.publish_library())
 }
 
 #[tauri::command]
@@ -1226,18 +1181,8 @@ async fn attach_canvas_direct_cmd(
     .map_err(|e| format!("Error interno: {e}"))?
     .map_err(|e| format!("{e:#}"))?;
 
-    state
-        .library
-        .lock()
-        .set_custom_canvas(&track_id, saved_path);
-    state.sync_music_canvases();
-    let cfg = state.config.lock().clone();
-    let snap = state
-        .library
-        .lock()
-        .snapshot(&cfg, AppState::media_base_url());
-    state.emit_library();
-    Ok(snap)
+    state.attach_canvas(&track_id, saved_path);
+    Ok(state.publish_library())
 }
 
 #[tauri::command]
@@ -1257,13 +1202,7 @@ fn clear_track_canvas(state: State<'_, Arc<AppState>>, track_id: String) -> Libr
         remove_exported_copy(&canvas, &song, &dir);
     }
     state.library.lock().clear_canvas(&track_id);
-    let cfg = state.config.lock().clone();
-    let snap = state
-        .library
-        .lock()
-        .snapshot(&cfg, AppState::media_base_url());
-    state.emit_library();
-    snap
+    state.publish_library()
 }
 
 /// Copia todos los Canvas a una carpeta elegida, con nombres que el celu reconoce.
@@ -1329,16 +1268,11 @@ async fn quick_download_track(
             let _ = app.emit("download-progress", ev);
         })
         .map_err(|e| format!("{e:#}"))?;
-        {
-            let mut lib = st.library.lock();
-            if let Some(canvas_path) = outcome.canvas_path {
-                lib.set_custom_canvas(&outcome.track_id, canvas_path);
-            }
-            lib.rescan(&cfg);
+        st.library.lock().rescan(&cfg);
+        if let Ok(Some(canvas)) = outcome.canvas {
+            st.attach_canvas(&outcome.track_id, canvas);
         }
-        st.sync_music_canvases();
-        st.emit_library();
-        Ok(st.library_snapshot())
+        Ok(st.publish_library())
     })
     .await
     .map_err(|e| format!("Error interno descargando: {e}"))?
@@ -1387,63 +1321,83 @@ async fn download_playlist(
     .map_err(|e| format!("Error interno descargando: {e}"))
 }
 
-fn run_playlist_download<F>(
+/// Canciones que se bajan a la vez. Con más, YouTube empieza a rechazar descargas.
+const PARALLEL_DOWNLOADS: usize = 3;
+
+/// Junta el avance de las canciones que se están bajando en un solo aviso.
+struct ProgressBoard {
+    total: usize,
+    done: usize,
+    active: std::collections::BTreeMap<usize, (String, f32)>,
+}
+
+impl ProgressBoard {
+    fn new(total: usize) -> Self {
+        Self { total, done: 0, active: Default::default() }
+    }
+
+    fn update(&mut self, i: usize, title: &str, percent: f32) -> DownloadProgressEvent {
+        self.active.insert(i, (title.to_string(), percent.clamp(0.0, 100.0)));
+        self.event()
+    }
+
+    fn finish(&mut self, i: usize) -> DownloadProgressEvent {
+        self.active.remove(&i);
+        self.done += 1;
+        self.event()
+    }
+
+    fn event(&self) -> DownloadProgressEvent {
+        let partial: f32 = self.active.values().map(|(_, p)| p / 100.0).sum();
+        let titles: Vec<&str> = self.active.values().map(|(t, _)| t.as_str()).collect();
+        DownloadProgressEvent {
+            stage: "playlist".to_string(),
+            percent: (self.done as f32 + partial) / self.total.max(1) as f32 * 100.0,
+            detail: if titles.is_empty() {
+                format!("{} de {} listas", self.done, self.total)
+            } else {
+                format!("{} de {} listas · Ahora: {}", self.done, self.total, titles.join(" · "))
+            },
+        }
+    }
+}
+
+/// Baja una canción de la playlist, o le completa el Canvas si ya estaba.
+/// Devuelve su ID en la biblioteca.
+fn download_playlist_entry<F>(
     st: &AppState,
     request: &PlaylistDownloadRequest,
-    emit: F,
-) -> PlaylistDownloadSummary
+    entry: &PlaylistEntry,
+    summary: &Mutex<PlaylistDownloadSummary>,
+    progress: F,
+) -> Option<String>
 where
     F: Fn(DownloadProgressEvent),
 {
     let cancel = &st.download_cancel;
-    let total = request.entries.len();
-    let mut summary = PlaylistDownloadSummary {
-        title: request.title.trim().to_string(),
-        total,
-        ..Default::default()
+    let failure = |error: anyhow::Error| PlaylistFailure {
+        title: entry.title.clone(),
+        error: format!("{error:#}"),
     };
-    let mut track_ids: Vec<String> = Vec::with_capacity(total);
+    let cfg = st.config.lock().clone();
 
-    for (i, entry) in request.entries.iter().enumerate() {
-        if cancel.is_cancelled() {
-            break;
+    // Si ya la tenés no se baja de nuevo, pero se le agrega el Canvas si le falta
+    let existing = st
+        .library
+        .lock()
+        .tracks
+        .iter()
+        .find(|t| !entry.id.is_empty() && t.youtube_id.as_deref() == Some(entry.id.as_str()))
+        .cloned();
+    let (track_id, canvas) = if let Some(track) = existing {
+        summary.lock().already_there += 1;
+        if !request.auto_canvas || track.canvas_path.is_some() {
+            return Some(track.id);
         }
-        let progress = |ev: DownloadProgressEvent| {
-            emit(DownloadProgressEvent {
-                stage: "playlist".to_string(),
-                percent: (i as f32 + ev.percent / 100.0) / total as f32 * 100.0,
-                detail: format!("Canción {} de {total} · {} — {}", i + 1, entry.title, ev.detail),
-            });
-        };
-        let cfg = st.config.lock().clone();
-
-        // Si ya la tenés no se baja de nuevo, pero se le agrega el Canvas si le falta
-        let existing = st
-            .library
-            .lock()
-            .tracks
-            .iter()
-            .find(|t| !entry.id.is_empty() && t.youtube_id.as_deref() == Some(entry.id.as_str()))
-            .map(|t| (t.id.clone(), t.canvas_path.is_some()));
-        if let Some((track_id, has_canvas)) = existing {
-            summary.already_there += 1;
-            if request.auto_canvas && !has_canvas {
-                progress(DownloadProgressEvent {
-                    stage: "canvas".to_string(),
-                    percent: 40.0,
-                    detail: "Ya la tenés: preparando su Canvas...".to_string(),
-                });
-                if let Some(canvas) = download_canvas(&entry.url, &track_id, cancel) {
-                    summary.canvases += 1;
-                    st.library.lock().set_custom_canvas(&track_id, canvas);
-                    st.sync_music_canvases();
-                    st.emit_library();
-                }
-            }
-            track_ids.push(track_id);
-            continue;
-        }
-
+        progress(DownloadProgressEvent::new("canvas", 40.0, ""));
+        let canvas = download_canvas(&entry.url, &track.id, &CanvasSong::from(&track), cancel);
+        (track.id, canvas)
+    } else {
         let single = QuickDownloadRequest {
             url: entry.url.clone(),
             format: request.format.clone(),
@@ -1451,26 +1405,72 @@ where
         };
         match run_quick_download(&single, &cfg, cancel, progress) {
             Ok(outcome) => {
-                summary.downloaded += 1;
-                {
-                    let mut lib = st.library.lock();
-                    if let Some(canvas) = outcome.canvas_path {
-                        summary.canvases += 1;
-                        lib.set_custom_canvas(&outcome.track_id, canvas);
-                    }
-                    lib.rescan(&cfg);
-                }
-                track_ids.push(outcome.track_id);
-                st.sync_music_canvases();
-                st.emit_library();
+                summary.lock().downloaded += 1;
+                st.library.lock().rescan(&cfg);
+                (outcome.track_id, outcome.canvas)
             }
-            Err(_) if cancel.is_cancelled() => break,
-            Err(e) => summary.failed.push(PlaylistFailure {
-                title: entry.title.clone(),
-                error: format!("{e:#}"),
-            }),
+            Err(e) => {
+                if !cancel.is_cancelled() {
+                    summary.lock().failed.push(failure(e));
+                }
+                return None;
+            }
         }
+    };
+
+    match canvas {
+        Ok(Some(path)) => {
+            summary.lock().canvases += 1;
+            st.attach_canvas(&track_id, path);
+        }
+        _ if cancel.is_cancelled() || !request.auto_canvas => {}
+        Ok(None) => summary.lock().without_video += 1,
+        Err(e) => summary.lock().canvas_failed.push(failure(e)),
     }
+    st.emit_library();
+    Some(track_id)
+}
+
+fn run_playlist_download<F>(
+    st: &AppState,
+    request: &PlaylistDownloadRequest,
+    emit: F,
+) -> PlaylistDownloadSummary
+where
+    F: Fn(DownloadProgressEvent) + Sync,
+{
+    let cancel = &st.download_cancel;
+    let total = request.entries.len();
+    let summary = Mutex::new(PlaylistDownloadSummary {
+        title: request.title.trim().to_string(),
+        total,
+        ..Default::default()
+    });
+    // Cada canción guarda su lugar, para que la playlist quede en el orden original
+    let slots: Mutex<Vec<Option<String>>> = Mutex::new(vec![None; total]);
+    let board = Mutex::new(ProgressBoard::new(total));
+    let next = AtomicUsize::new(0);
+
+    std::thread::scope(|scope| {
+        for _ in 0..PARALLEL_DOWNLOADS.min(total) {
+            scope.spawn(|| {
+                while !cancel.is_cancelled() {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(entry) = request.entries.get(i) else {
+                        break;
+                    };
+                    let progress = |ev: DownloadProgressEvent| {
+                        emit(board.lock().update(i, &entry.title, ev.percent));
+                    };
+                    let track_id = download_playlist_entry(st, request, entry, &summary, progress);
+                    slots.lock()[i] = track_id;
+                    emit(board.lock().finish(i));
+                }
+            });
+        }
+    });
+    let mut summary = summary.into_inner();
+    let track_ids: Vec<String> = slots.into_inner().into_iter().flatten().collect();
     summary.cancelled = cancel.is_cancelled();
 
     // Si ya hay una playlist con ese nombre (por ejemplo, se cortó y se vuelve a bajar), la completa
@@ -1554,11 +1554,7 @@ fn set_download_any_format(
         cfg.preferred_download_any_format = Some(format_variant);
         cfg.save();
     }
-    let cfg = state.config.lock().clone();
-    Ok(state
-        .library
-        .lock()
-        .snapshot(&cfg, AppState::media_base_url()))
+    Ok(state.library_snapshot())
 }
 
 #[tauri::command]
@@ -1649,10 +1645,7 @@ fn update_preferences(
         state.library.lock().rescan(&cfg);
         state.rebuild_watcher();
     }
-    state
-        .library
-        .lock()
-        .snapshot(&cfg, AppState::media_base_url())
+    state.library_snapshot()
 }
 
 #[tauri::command]
@@ -2488,4 +2481,21 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("Error al ejecutar Play Any");
+}
+
+#[cfg(test)]
+mod playlist_tests {
+    use super::*;
+
+    #[test]
+    fn progress_adds_up_the_songs_in_flight() {
+        let mut board = ProgressBoard::new(4);
+        board.update(0, "Uno", 50.0);
+        let ev = board.update(1, "Dos", 50.0);
+        assert_eq!(ev.percent, 25.0);
+        assert_eq!(ev.detail, "0 de 4 listas · Ahora: Uno · Dos");
+        board.finish(1);
+        let ev = board.finish(0);
+        assert_eq!((ev.percent, ev.detail.as_str()), (50.0, "2 de 4 listas"));
+    }
 }

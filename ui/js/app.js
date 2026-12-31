@@ -586,6 +586,35 @@ function renderDownloadButton() {
   if (span) span.textContent = label;
 }
 
+/** Todo lo que muestra la canción actual se vuelve a dibujar en el próximo render. */
+function invalidateTrackViews() {
+  invalidatePlayerCache();
+  invalidateCanvasCache();
+  invalidateMiniCache();
+  invalidateVinylCache();
+}
+
+/** Pasos comunes de toda descarga: mostrar el avance, avisar si falla y dejar todo como estaba. */
+async function runDownload(command, request, onDone) {
+  const refresh = () => {
+    renderQuickDownloadModal(callbacks);
+    renderDownloadButton();
+  };
+  state.downloading = true;
+  state.downloadProgress = { stage: "starting", percent: 0, detail: "Iniciando descarga..." };
+  refresh();
+  try {
+    onDone(await invoke(command, { request }));
+  } catch (e) {
+    const cancelled = String(e).includes("cancelada");
+    toast(cancelled ? "Descarga cancelada" : `Error al descargar: ${e}`, cancelled ? undefined : "err");
+  } finally {
+    state.downloading = false;
+    state.downloadProgress = null;
+    refresh();
+  }
+}
+
 const callbacks = {
   navigateTo(type, param = null) {
     state.selectMode = false;
@@ -723,10 +752,7 @@ const callbacks = {
     const liked = await invoke("toggle_like", { trackId });
     const t = getTrack(trackId);
     if (t) t.liked = liked;
-    invalidatePlayerCache();
-    invalidateCanvasCache();
-    invalidateMiniCache();
-    invalidateVinylCache();
+    invalidateTrackViews();
     renderAll(true);
     toast(liked ? "Agregada a Tus Me Gusta" : "Quitada de Tus Me Gusta");
   },
@@ -824,25 +850,13 @@ const callbacks = {
       toast("Pegá un enlace válido para descargar", "err");
       return;
     }
-    state.downloading = true;
-    state.downloadProgress = { stage: "starting", percent: 5, detail: "Iniciando descarga..." };
-    renderQuickDownloadModal(callbacks);
-    try {
-      const snap = await invoke("quick_download_track", { request: req });
+    await runDownload("quick_download_track", req, (snap) => {
       setLibrary(snap);
       invalidateCanvasCache();
       renderAll(true);
       document.getElementById("modal-download").classList.remove("open");
       toast("¡Canción descargada y agregada a tu biblioteca!");
-    } catch (e) {
-      const cancelled = String(e).includes("cancelada");
-      toast(cancelled ? "Descarga cancelada" : `Error al descargar: ${e}`, cancelled ? undefined : "err");
-    } finally {
-      state.downloading = false;
-      state.downloadProgress = null;
-      renderQuickDownloadModal(callbacks);
-      renderDownloadButton();
-    }
+    });
   },
 
   inspectPlaylist(url) {
@@ -850,13 +864,8 @@ const callbacks = {
   },
 
   async startPlaylistDownload(req) {
-    state.downloading = true;
-    state.downloadProgress = { stage: "starting", percent: 0, detail: "Iniciando descarga..." };
     showPlaylistResult(null, callbacks);
-    renderDownloadButton();
-    let result = null;
-    try {
-      result = await invoke("download_playlist", { request: req });
+    await runDownload("download_playlist", req, (result) => {
       const failed = result.failed.length;
       toast(
         result.cancelled
@@ -864,14 +873,8 @@ const callbacks = {
           : `"${result.title}": ${result.downloaded} canciones nuevas${failed ? `, ${failed} fallaron` : ""}`,
         failed && !result.cancelled ? "err" : undefined
       );
-    } catch (e) {
-      toast(`Error al descargar la playlist: ${e}`, "err");
-    } finally {
-      state.downloading = false;
-      state.downloadProgress = null;
       showPlaylistResult(result, callbacks);
-      renderDownloadButton();
-    }
+    });
   },
 
   async cancelDownload() {
@@ -973,10 +976,7 @@ const callbacks = {
   async clearTrackCover(trackId) {
     const snap = await invoke("clear_track_cover", { trackId });
     setLibrary(snap);
-    invalidatePlayerCache();
-    invalidateCanvasCache();
-    invalidateMiniCache();
-    invalidateVinylCache();
+    invalidateTrackViews();
     renderAll(true);
     toast("Portada original restaurada");
   },
@@ -1525,10 +1525,7 @@ function bindShellEvents() {
       album: album || null,
     });
     setLibrary(snap);
-    invalidatePlayerCache();
-    invalidateCanvasCache();
-    invalidateMiniCache();
-    invalidateVinylCache();
+    invalidateTrackViews();
     renderAll(true);
     document.getElementById("modal-track-edit").classList.remove("open");
     toast("Datos de la canción actualizados");
@@ -1616,10 +1613,7 @@ async function bindTauriEvents() {
 
   await tauriEvent.listen("library-updated", (ev) => {
     setLibrary(ev.payload);
-    invalidatePlayerCache();
-    invalidateCanvasCache();
-    invalidateMiniCache();
-    invalidateVinylCache();
+    invalidateTrackViews();
     renderAll(true);
   });
 

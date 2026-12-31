@@ -6,11 +6,9 @@ import android.content.ComponentName
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.Bundle
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -34,6 +32,8 @@ import com.neflim.playany.model.Track
 import com.neflim.playany.model.UpdateCheckInfo
 import com.neflim.playany.player.AudioEffectBridge
 import com.neflim.playany.player.PlayAnyPlaybackService
+import com.neflim.playany.player.buildMediaItem
+import com.neflim.playany.player.prepareIfIdleAndPlay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -268,7 +268,7 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
         updateUserState { st ->
             st.copy(canvasClips = if (clip == null) st.canvasClips - trackId else st.canvasClips + (trackId to clip))
         }
-        _tracks.update { list -> list.map { if (it.id == trackId) withCanvas(it) else it } }
+        updateTrack(trackId) { withCanvas(it) }
         showToast(if (clip == null) "Se repite el video completo" else "Parte del video guardada")
     }
 
@@ -410,19 +410,11 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
         updateUserState { it.copy(eqEnabled = enabled, eqPreset = preset) }
     }
 
-    /** La última cola se recupera sin preparar, así que el primer Play tiene que prepararla. */
-    private fun MediaController.prepareIfIdleAndPlay() {
-        if (playbackState == Player.STATE_IDLE) prepare()
-        play()
-    }
-
     private fun applyExternalLike(trackId: Long, liked: Boolean) {
         _userState.update { st ->
             st.copy(likedTrackIds = if (liked) st.likedTrackIds + trackId else st.likedTrackIds - trackId)
         }
-        _tracks.update { list ->
-            list.map { if (it.id == trackId) it.copy(liked = liked) else it }
-        }
+        updateTrack(trackId) { it.copy(liked = liked) }
     }
 
     fun toggleLike(trackId: Long) {
@@ -432,9 +424,7 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
             if (wasLiked) next.remove(trackId) else next.add(trackId)
             st.copy(likedTrackIds = next)
         }
-        _tracks.update { list ->
-            list.map { if (it.id == trackId) it.copy(liked = !wasLiked) else it }
-        }
+        updateTrack(trackId) { it.copy(liked = !wasLiked) }
         PlayAnyPlaybackService.running?.refreshWidget()
         showToast(if (wasLiked) "Quitada de Tus Me Gusta" else "Agregada a Tus Me Gusta")
     }
@@ -506,9 +496,7 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
             if (uri == null) next.remove(trackId) else next[trackId] = uri.toString()
             st.copy(customTrackCovers = next)
         }
-        _tracks.update { list ->
-            list.map { if (it.id == trackId) it.copy(customCoverUri = uri?.toString()) else it }
-        }
+        updateTrack(trackId) { it.copy(customCoverUri = uri?.toString()) }
         showToast(if (uri == null) "Portada original restaurada" else "Portada personalizada guardada")
     }
 
@@ -523,9 +511,7 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
                 else st.disabledAutoCanvasIds - trackId,
             )
         }
-        _tracks.update { list ->
-            list.map { if (it.id == trackId) withCanvas(it) else it }
-        }
+        updateTrack(trackId) { withCanvas(it) }
         showToast(if (uri == null) "Video quitado de la canción" else "Video agregado a la canción")
     }
 
@@ -601,12 +587,11 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
             last[trackId] = now
             st.copy(playCounts = counts, lastPlayedMs = last)
         }
-        _tracks.update { list ->
-            list.map {
-                if (it.id == trackId) it.copy(playCount = it.playCount + 1, lastPlayedMs = now)
-                else it
-            }
-        }
+        updateTrack(trackId) { it.copy(playCount = it.playCount + 1, lastPlayedMs = now) }
+    }
+
+    private fun updateTrack(trackId: Long, change: (Track) -> Track) {
+        _tracks.update { list -> list.map { if (it.id == trackId) change(it) else it } }
     }
 
     private fun updateUserState(transform: (PersistedUserState) -> PersistedUserState) {
@@ -667,25 +652,8 @@ class PlayAnyViewModel(application: Application) : AndroidViewModel(application)
         }
     }.getOrNull()
 
-    private fun Track.toMediaItem(): MediaItem {
-        val extras = Bundle().apply {
-            putString(PlayAnyPlaybackService.EXTRA_CODEC, codec)
-            putLong(PlayAnyPlaybackService.EXTRA_DURATION_MS, durationMs)
-            effectiveCoverUri?.let { putString(PlayAnyPlaybackService.EXTRA_COVER_URI, it) }
-        }
-        val meta = MediaMetadata.Builder()
-            .setTitle(title)
-            .setArtist(artist)
-            .setAlbumTitle(album)
-            .setArtworkUri(effectiveCoverUri?.let { Uri.parse(it) })
-            .setExtras(extras)
-            .build()
-        return MediaItem.Builder()
-            .setMediaId(id.toString())
-            .setUri(Uri.parse(contentUri))
-            .setMediaMetadata(meta)
-            .build()
-    }
+    private fun Track.toMediaItem(): MediaItem =
+        buildMediaItem(id.toString(), contentUri, title, artist, album, codec, durationMs, effectiveCoverUri)
 
     override fun onCleared() {
         controllerFuture?.let { MediaController.releaseFuture(it) }

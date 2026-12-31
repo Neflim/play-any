@@ -1,24 +1,11 @@
 use crate::config::{AppConfig, find_ffmpeg_binary, find_ffprobe_binary};
 use crate::models::{CanvasExportSummary, CanvasTrimRequest, VideoProbeInfo};
+use crate::process::hidden_command;
 use anyhow::{Context, Result, bail};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-
-#[cfg(windows)]
-fn hidden_command(program: &Path) -> Command {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut cmd = Command::new(program);
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd
-}
-
-#[cfg(not(windows))]
-fn hidden_command(program: &Path) -> Command {
-    Command::new(program)
-}
+use std::process::Stdio;
 
 pub fn is_video_extension(ext: &str) -> bool {
     matches!(ext, "mp4" | "webm" | "mov" | "mkv" | "gif" | "m4v")
@@ -302,6 +289,13 @@ pub fn remove_cached_canvas(track_id: &str) {
     }
 }
 
+/// Nombre con el que se comparte un Canvas: el del archivo de su canción.
+fn shared_canvas_name(canvas: &Path, song: &Path) -> Option<String> {
+    let stem = song.file_stem()?.to_str()?;
+    let ext = canvas.extension()?.to_str()?;
+    Some(format!("{stem}.{}", ext.to_ascii_lowercase()))
+}
+
 /// Copia los Canvas a `dest` con el nombre del archivo de cada canción, para que Play Any
 /// en el celu los una solos. Recibe pares (video, ruta de la canción).
 pub fn export_canvases(items: &[(PathBuf, PathBuf)], dest: &Path) -> Result<CanvasExportSummary> {
@@ -310,14 +304,10 @@ pub fn export_canvases(items: &[(PathBuf, PathBuf)], dest: &Path) -> Result<Canv
     let mut used = HashSet::new();
 
     for (video, song) in items {
-        let (Some(stem), Some(ext)) = (
-            song.file_stem().and_then(|s| s.to_str()),
-            video.extension().and_then(|e| e.to_str()),
-        ) else {
+        let Some(name) = shared_canvas_name(video, song) else {
             summary.failed += 1;
             continue;
         };
-        let name = format!("{stem}.{}", ext.to_ascii_lowercase());
         // Windows no distingue mayúsculas en los nombres de archivo
         if !used.insert(name.to_lowercase()) {
             continue;
@@ -349,13 +339,10 @@ pub fn export_canvases(items: &[(PathBuf, PathBuf)], dest: &Path) -> Result<Canv
 /// Borra la copia que se guardó en la carpeta de música, solo si es idéntica en tamaño al Canvas
 /// de Play Any: un video que haya puesto el usuario con el mismo nombre no se toca.
 pub fn remove_exported_copy(canvas: &Path, song: &Path, dir: &Path) {
-    let (Some(stem), Some(ext)) = (
-        song.file_stem().and_then(|s| s.to_str()),
-        canvas.extension().and_then(|e| e.to_str()),
-    ) else {
+    let Some(name) = shared_canvas_name(canvas, song) else {
         return;
     };
-    let copy = dir.join(format!("{stem}.{}", ext.to_ascii_lowercase()));
+    let copy = dir.join(name);
     if copy == canvas {
         return;
     }
@@ -367,26 +354,28 @@ pub fn remove_exported_copy(canvas: &Path, song: &Path, dir: &Path) {
 }
 
 /// Muchas canciones de YouTube Music son la tapa quieta con audio: no sirven como Canvas.
-/// Devuelve `true` solo si ffmpeg confirma que casi todo el clip está congelado.
+/// Compara un cuadro por segundo en miniatura, donde el ruido de la compresión desaparece.
 pub fn is_still_image_clip(clip: &Path) -> bool {
+    const SIDE: usize = 32;
     let Some(ffmpeg) = find_ffmpeg_binary() else {
         return false;
     };
-    let Ok(probe) = probe_video(clip) else {
-        return false;
-    };
-    if probe.duration_secs < 2.0 {
-        return false;
-    }
     let Ok(out) = hidden_command(&ffmpeg)
-        .args(["-hide_banner", "-nostats", "-i"])
+        .args(["-v", "error", "-i"])
         .arg(clip)
-        .args(["-vf", &format!("freezedetect=n=0.001:d={:.2}", probe.duration_secs * 0.9)])
-        .args(["-an", "-f", "null", "-"])
+        .args(["-vf", &format!("fps=1,scale={SIDE}:{SIDE}:flags=area,format=gray")])
+        .args(["-an", "-f", "rawvideo", "-"])
         .stdin(Stdio::null())
         .output()
     else {
         return false;
     };
-    String::from_utf8_lossy(&out.stderr).contains("freeze_start")
+    let frames: Vec<&[u8]> = out.stdout.chunks_exact(SIDE * SIDE).collect();
+    if frames.len() < 3 {
+        return false;
+    }
+    frames[1..].iter().all(|f| {
+        let diff: u32 = f.iter().zip(frames[0]).map(|(a, b)| a.abs_diff(*b) as u32).sum();
+        (diff as f32) / ((SIDE * SIDE) as f32) < 1.5
+    })
 }

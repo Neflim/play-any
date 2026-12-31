@@ -169,6 +169,12 @@ pub struct DownloadProgressEvent {
     pub detail: String,
 }
 
+impl DownloadProgressEvent {
+    pub fn new(stage: &str, percent: f32, detail: impl Into<String>) -> Self {
+        Self { stage: stage.to_string(), percent, detail: detail.into() }
+    }
+}
+
 /// Una canción de una playlist, tal como la informa yt-dlp antes de descargarla.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PlaylistEntry {
@@ -204,7 +210,11 @@ pub struct PlaylistDownloadSummary {
     pub downloaded: usize,
     pub already_there: usize,
     pub canvases: usize,
+    /// Canciones a las que se les buscó videoclip y no se encontró uno confiable.
+    pub without_video: usize,
     pub failed: Vec<PlaylistFailure>,
+    /// Canciones que quedaron bien, pero cuyo video no se pudo bajar.
+    pub canvas_failed: Vec<PlaylistFailure>,
     pub cancelled: bool,
     pub playlist_created: bool,
 }

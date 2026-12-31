@@ -7,9 +7,10 @@ use play_any_lib::config::{
     AppConfig, find_ffmpeg_binary, is_valid_ui_layout, is_valid_ui_palette, migrate_legacy_theme,
 };
 use play_any_lib::downloader::{
-    DownloadCancel, inspect_playlist, parse_playlist, run_quick_download,
+    CanvasSong, DownloadCancel, VideoCandidate, inspect_playlist, parse_playlist, parse_search,
+    pick_music_video, run_quick_download,
 };
-use play_any_lib::library::metadata::read_track_metadata;
+use play_any_lib::library::metadata::{is_audio_only_upload, read_track_metadata};
 use play_any_lib::models::{CanvasTrimRequest, QuickDownloadRequest};
 use play_any_lib::updater::{is_newer_version, parse_semver};
 use std::fs::{self, File};
@@ -225,6 +226,77 @@ fn reads_playlists_skipping_what_cannot_be_downloaded() {
     assert!(parse_playlist(&serde_json::json!({ "title": "Un video" })).entries.is_empty());
 }
 
+#[test]
+fn recognizes_audio_only_uploads_from_the_file() {
+    let Some(ffmpeg) = find_ffmpeg_binary() else {
+        return;
+    };
+    let base = std::env::temp_dir().join(format!("play_any_desc_{}", std::process::id()));
+    fs::create_dir_all(&base).unwrap();
+    for (name, codec) in [("a.opus", "libopus"), ("a.m4a", "aac"), ("a.flac", "flac"), ("a.mp3", "libmp3lame")] {
+        for (text, expected) in [("Provided to YouTube by Jive\n\nWomanizer", true), ("Video oficial", false)] {
+            let path = base.join(name);
+            let made = std::process::Command::new(&ffmpeg)
+                .args(["-y", "-v", "error", "-f", "lavfi", "-i", "sine=d=2", "-c:a", codec])
+                .args(["-metadata", &format!("description={text}")])
+                .arg(&path)
+                .status()
+                .is_ok_and(|s| s.success());
+            if made {
+                assert_eq!(is_audio_only_upload(&path), expected, "{name}");
+            }
+        }
+    }
+    fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn finds_the_official_video_of_audio_only_songs() {
+    let v = |id: &str, title: &str, channel: &str, duration_secs: f64| VideoCandidate {
+        id: id.into(),
+        title: title.into(),
+        channel: channel.into(),
+        duration_secs,
+    };
+    let song = |artist: &str, title: &str, duration_secs: f64| CanvasSong {
+        artist: artist.into(),
+        title: title.into(),
+        duration_secs,
+        audio_only: true,
+    };
+    // Resultados reales de YouTube para "Britney Spears Womanizer official video"
+    let britney = [
+        v("JDlizzpkuxY", "Britney Spears - Womanizer (Lyrics)", "7clouds", 225.0),
+        v("C-u5WLJ9Yk4", "Britney Spears - ...Baby One More Time (Official Video)", "Britney Spears", 237.0),
+        v("4lYa-PpkcuA", "Womanizer", "Britney Spears - Topic", 224.0),
+        v("rMqayQ-U74s", "Britney Spears - Womanizer (Director's Cut) (Official HD Video)", "Britney Spears", 227.0),
+        v("LOZuxwVk7TU", "Britney Spears - Toxic (Official HD Video)", "Britney Spears", 212.0),
+    ];
+    let pick = |list: &[VideoCandidate], s: CanvasSong| pick_music_video(list, &s).map(|c| c.id.clone());
+    assert_eq!(pick(&britney, song("Britney Spears", "Womanizer (Deluxe Version)", 224.0)).as_deref(), Some("rMqayQ-U74s"));
+    assert_eq!(pick(&britney, song("Britney Spears", "Circus", 192.0)), None);
+
+    let others = [
+        v("aaaaaaaaaa1", "Beyoncé - Crazy In Love ft. JAY Z (Live)", "BeyoncéVEVO", 240.0),
+        v("aaaaaaaaaa2", "Beyoncé - Crazy In Love (Official Audio)", "Beyoncé", 236.0),
+        v("aaaaaaaaaa3", "Beyoncé - Crazy In Love ft. JAY Z", "beyonceVEVO", 236.0),
+        v("aaaaaaaaaa4", "Crazy In Love - fan video", "Un fan", 236.0),
+        v("aaaaaaaaaa5", "Oasis - Live Forever (Official Video)", "Oasis", 280.0),
+        v("aaaaaaaaaa6", "Un Artista - Tema (Official Lyric Video)", "Un Artista", 200.0),
+        v("aaaaaaaaaa7", "Un Artista - Tema 10 horas", "Un Artista", 36000.0),
+    ];
+    assert_eq!(pick(&others, song("Beyoncé, JAŸ-Z", "Crazy In Love (feat. Jay-Z)", 236.0)).as_deref(), Some("aaaaaaaaaa3"));
+    assert_eq!(pick(&others, song("Oasis", "Live Forever - Remastered", 276.0)).as_deref(), Some("aaaaaaaaaa5"));
+    assert_eq!(pick(&others, song("Un Artista", "Tema", 200.0)).as_deref(), Some("aaaaaaaaaa6"));
+    assert_eq!(pick(&others, song("", "", 0.0)), None);
+
+    let json = serde_json::json!({ "entries": [
+        { "id": "rMqayQ-U74s", "title": "T", "uploader": "U", "channel": null, "duration": 227.0 },
+        { "id": "UCxxxxxxxxxxxxxxxxxxxxxx", "title": "Un canal" }
+    ]});
+    assert_eq!(parse_search(&json), [v("rMqayQ-U74s", "T", "U", 227.0)]);
+}
+
 /// Descarga real contra un servidor local. Uso:
 /// PLAY_ANY_TEST_FEED=http://127.0.0.1:8000/lista.xml cargo test -- --ignored playlist_from_a_local_server
 #[test]
@@ -251,17 +323,25 @@ fn downloads_a_playlist_from_a_local_server() {
     };
     let clip = run(0).unwrap();
     assert!(clip.saved_audio_path.is_file());
-    let canvas = clip.canvas_path.expect("el videoclip tiene que dar un Canvas");
+    let canvas = clip.canvas.unwrap().expect("el videoclip tiene que dar un Canvas");
     assert!((probe_video(&canvas).unwrap().duration_secs - 10.0).abs() < 0.5);
     assert!(!is_still_image_clip(&canvas));
 
     let still = run(1).unwrap();
     assert!(still.saved_audio_path.is_file());
-    assert!(still.canvas_path.is_none(), "la tapa quieta no es un Canvas");
+    assert!(still.canvas.unwrap().is_none(), "la tapa quieta no es un Canvas");
 
     assert!(run(2).is_err());
     let files = fs::read_dir(&base).unwrap().count();
     assert_eq!(files, 2, "no tienen que quedar archivos a medio bajar");
+
+    // Dos a la vez no se pisan los archivos temporales
+    let both = std::thread::scope(|s| {
+        let (a, b) = (s.spawn(|| run(0).is_ok()), s.spawn(|| run(1).is_ok()));
+        a.join().unwrap() && b.join().unwrap()
+    });
+    assert!(both);
+    assert_eq!(fs::read_dir(&base).unwrap().count(), 2);
 
     cancel.cancel();
     assert!(run(0).is_err());

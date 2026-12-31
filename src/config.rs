@@ -2,10 +2,9 @@ use crate::models::RepeatMode;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use walkdir::WalkDir;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DownloadAnyInfo {
     pub detected: bool,
     pub config_path: Option<PathBuf>,
@@ -241,12 +240,9 @@ impl AppConfig {
 pub fn is_download_any_running() -> bool {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let out = Command::new("tasklist")
+        let out = crate::process::hidden_command("tasklist")
             .args(["/FI", "IMAGENAME eq download_any.exe", "/NH"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
+            .stdin(std::process::Stdio::null())
             .output();
         if let Ok(o) = out {
             let text = String::from_utf8_lossy(&o.stdout);
@@ -258,31 +254,17 @@ pub fn is_download_any_running() -> bool {
 
 pub fn detect_download_any() -> DownloadAnyInfo {
     let Some(cfg_root) = dirs::config_dir() else {
-        return DownloadAnyInfo {
-            detected: false,
-            config_path: None,
-            output_dir: None,
-            audio_format: None,
-            cookies_file: None,
-        };
+        return DownloadAnyInfo::default();
     };
     let da_cfg_path = cfg_root.join("download-any").join("config.json");
     let Ok(content) = fs::read_to_string(&da_cfg_path) else {
-        return DownloadAnyInfo {
-            detected: false,
-            config_path: None,
-            output_dir: None,
-            audio_format: None,
-            cookies_file: None,
-        };
+        return DownloadAnyInfo::default();
     };
     let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) else {
         return DownloadAnyInfo {
             detected: true,
             config_path: Some(da_cfg_path),
-            output_dir: None,
-            audio_format: None,
-            cookies_file: None,
+            ..Default::default()
         };
     };
 

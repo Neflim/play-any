@@ -6,6 +6,8 @@ import {
   formatTime,
   escapeHtml,
   codecClass,
+  progressWidth,
+  toggleRow,
 } from "./state.js";
 
 const EQ_LABELS = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
@@ -342,17 +344,21 @@ function renderMultiAddModal(callbacks, preserveScroll = false) {
 }
 
 // ======================= Quick Download Modal (via Download Any Runtime) =======================
-const dlModalState = {
+/** Lo que depende del enlace pegado: se vacía cada vez que se abre la ventana. */
+const EMPTY_LINK = {
   url: "",
-  format: "opus",
-  autoCanvas: false,
   scope: "single", // "single" | "playlist"
-  createPlaylist: true,
   info: null, // lo que trae la playlist del enlace
   infoUrl: "",
-  loading: false,
   error: "",
   result: null, // resumen de la última playlist descargada
+};
+const dlModalState = {
+  ...EMPTY_LINK,
+  format: "opus",
+  autoCanvas: false,
+  createPlaylist: true,
+  loading: false,
 };
 let inspectTimer = 0;
 
@@ -381,7 +387,7 @@ function isDownloadModalOpen() {
 export function openQuickDownloadModal(callbacks) {
   // Con una descarga en curso se vuelve a mostrar su avance
   if (!state.downloading) {
-    Object.assign(dlModalState, { url: "", scope: "single", info: null, infoUrl: "", error: "", result: null });
+    Object.assign(dlModalState, EMPTY_LINK);
   }
   document.getElementById("modal-download").classList.add("open");
   renderQuickDownloadModal(callbacks);
@@ -393,7 +399,7 @@ export function updateDownloadProgress(prog) {
   const detail = document.getElementById("dl-prog-detail");
   const fill = document.getElementById("dl-prog-fill");
   if (detail) detail.textContent = prog.detail;
-  if (fill) fill.style.width = `${Math.min(100, Math.max(2, prog.percent))}%`;
+  if (fill) fill.style.width = progressWidth(prog.percent);
 }
 
 export function showPlaylistResult(result, callbacks) {
@@ -434,12 +440,14 @@ function onDownloadUrlChanged(callbacks) {
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
+const ownedCount = (info) => info?.entries.filter((e) => e.already_in_library).length || 0;
+
 function playlistInfoHtml() {
   const { info, loading, error } = dlModalState;
   if (loading) return `<div class="dl-note">Leyendo la playlist...</div>`;
   if (error) return `<div class="dl-note" style="color:#f87171;">${escapeHtml(error)}</div>`;
   if (!info) return "";
-  const have = info.entries.filter((e) => e.already_in_library).length;
+  const have = ownedCount(info);
   const extra = [];
   if (have) extra.push(`${have} ya ${have === 1 ? "la tenés" : "las tenés"}`);
   if (info.unavailable) extra.push(`${plural(info.unavailable, "no está disponible", "no están disponibles")}`);
@@ -451,22 +459,26 @@ function playlistInfoHtml() {
     </div>`;
 }
 
+function failureList(label, items) {
+  if (!items.length) return "";
+  return `
+    <div style="margin-top:8px;">${label} ${items.length}. Motivo: ${escapeHtml(items[0].error)}</div>
+    <ul style="margin:4px 0 0;padding-left:18px;max-height:140px;overflow:auto;">
+      ${items.map((f) => `<li title="${escapeHtml(f.error)}">${escapeHtml(f.title)}</li>`).join("")}
+    </ul>`;
+}
+
 function playlistResultHtml(r) {
   const parts = [plural(r.downloaded, "descargada", "descargadas")];
   if (r.already_there) parts.push(`${r.already_there} ya ${r.already_there === 1 ? "estaba" : "estaban"}`);
   if (r.canvases) parts.push(`${r.canvases} con Canvas nuevo`);
+  if (r.without_video) parts.push(`${r.without_video} sin videoclip`);
   return `
     <div class="dl-note">
       <div style="font-size:14px;font-weight:700;color:var(--text-primary);">${r.cancelled ? "Descarga cancelada" : "Listo"}: ${escapeHtml(r.title)}</div>
       <div>${parts.join(" · ")}</div>
-      ${
-        r.failed.length
-          ? `<div style="margin-top:8px;">No se pudieron bajar ${r.failed.length}:</div>
-             <ul style="margin:4px 0 0;padding-left:18px;max-height:140px;overflow:auto;">
-               ${r.failed.map((f) => `<li title="${escapeHtml(f.error)}">${escapeHtml(f.title)}</li>`).join("")}
-             </ul>`
-          : ""
-      }
+      ${failureList("No se pudieron bajar", r.failed)}
+      ${failureList("Sin Canvas porque falló el video:", r.canvas_failed || [])}
     </div>`;
 }
 
@@ -483,16 +495,9 @@ export function renderQuickDownloadModal(callbacks) {
   const input = document.getElementById("dl-url-input");
   const caret = input && document.activeElement === input ? input.selectionStart : null;
 
-  const pill = (attr, id, label, active, disabled = off) =>
-    `<button class="pill ${active ? "active pill-opus" : ""}" ${attr}="${id}" ${disabled}>${label}</button>`;
-  const toggle = (id, on, title, desc) => `
-    <div class="toggle-row">
-      <div>
-        <div style="font-size:13px;font-weight:700;">${title}</div>
-        <div style="font-size:12px;color:var(--text-secondary);">${desc}</div>
-      </div>
-      <button id="${id}" class="switch ${on ? "on" : ""}" role="switch" aria-checked="${on}" aria-label="${title}" ${off}></button>
-    </div>`;
+  const pill = (attr, id, label, active) =>
+    `<button class="pill ${active ? "active pill-opus" : ""}" ${attr}="${id}" ${off}>${label}</button>`;
+  const toggle = (id, on, title, desc) => toggleRow({ id, on, title, desc, disabled: busy });
 
   body.innerHTML = `
     <div class="field-group">
@@ -538,7 +543,7 @@ export function renderQuickDownloadModal(callbacks) {
       "dl-auto-canvas-sw",
       dlModalState.autoCanvas,
       "Agregar Canvas automático",
-      "Toma 10 segundos del videoclip. Si el video es solo la tapa quieta, no lo agrega."
+      "Toma 10 segundos del videoclip. Si el enlace es solo audio, busca el video oficial de la canción."
     )}
     ${toggle(
       "dl-music-canvas-sw",
@@ -563,7 +568,7 @@ export function renderQuickDownloadModal(callbacks) {
       <div style="display:flex;flex-direction:column;gap:6px;">
         <div id="dl-prog-detail" style="font-size:12px;color:var(--text-secondary);">${escapeHtml(prog.detail)}</div>
         <div class="update-progress-bar">
-          <div id="dl-prog-fill" class="update-progress-fill" style="width:${Math.min(100, Math.max(2, prog.percent))}%;"></div>
+          <div id="dl-prog-fill" class="update-progress-fill" style="width:${progressWidth(prog.percent)};"></div>
         </div>
       </div>
     `
@@ -575,7 +580,7 @@ export function renderQuickDownloadModal(callbacks) {
 
   const count = dlModalState.info?.entries.length || 0;
   const waiting = whole && !count;
-  const fresh = dlModalState.info?.entries.filter((e) => !e.already_in_library).length || 0;
+  const fresh = count - ownedCount(dlModalState.info);
   const label = !whole || !count
     ? "Descargar ahora"
     : fresh
@@ -615,14 +620,12 @@ export function renderQuickDownloadModal(callbacks) {
       renderQuickDownloadModal(callbacks);
     });
   });
-  body.querySelector("#dl-auto-canvas-sw")?.addEventListener("click", () => {
-    dlModalState.autoCanvas = !dlModalState.autoCanvas;
-    renderQuickDownloadModal(callbacks);
-  });
-  body.querySelector("#dl-create-pl-sw")?.addEventListener("click", () => {
-    dlModalState.createPlaylist = !dlModalState.createPlaylist;
-    renderQuickDownloadModal(callbacks);
-  });
+  for (const [id, option] of [["#dl-auto-canvas-sw", "autoCanvas"], ["#dl-create-pl-sw", "createPlaylist"]]) {
+    body.querySelector(id)?.addEventListener("click", () => {
+      dlModalState[option] = !dlModalState[option];
+      renderQuickDownloadModal(callbacks);
+    });
+  }
   body.querySelector("#dl-music-canvas-sw")?.addEventListener("click", async () => {
     await callbacks.setCanvasInMusicFolder(!state.config.canvas_in_music_folder);
     renderQuickDownloadModal(callbacks);
@@ -632,21 +635,13 @@ export function renderQuickDownloadModal(callbacks) {
     callbacks.cancelDownload();
   });
   foot.querySelector("#dl-start-btn")?.addEventListener("click", () => {
+    const { url, info, format, autoCanvas: auto_canvas, createPlaylist: create_playlist } = dlModalState;
     if (whole) {
-      callbacks.startPlaylistDownload({
-        title: dlModalState.info.title,
-        entries: dlModalState.info.entries,
-        format: dlModalState.format,
-        auto_canvas: dlModalState.autoCanvas,
-        create_playlist: dlModalState.createPlaylist,
-      });
-      return;
+      const { title, entries } = info;
+      callbacks.startPlaylistDownload({ title, entries, format, auto_canvas, create_playlist });
+    } else {
+      callbacks.startQuickDownload({ url, format, auto_canvas });
     }
-    callbacks.startQuickDownload({
-      url: dlModalState.url,
-      format: dlModalState.format,
-      auto_canvas: dlModalState.autoCanvas,
-    });
   });
 }
 

@@ -6,7 +6,6 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.audiofx.Equalizer
-import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -250,11 +249,6 @@ class PlayAnyPlaybackService : MediaSessionService() {
         refreshWidget()
     }
 
-    private fun ExoPlayer.prepareIfIdleAndPlay() {
-        if (playbackState == Player.STATE_IDLE) prepare()
-        play()
-    }
-
     /** Redibuja el widget y retoma la barra de progreso (junta varios avisos seguidos en uno). */
     fun refreshWidget() {
         mainHandler.removeCallbacks(widgetFullUpdate)
@@ -346,26 +340,8 @@ class PlayAnyPlaybackService : MediaSessionService() {
         )
     }
 
-    private fun ResumeItem.toMediaItem(): MediaItem {
-        val extras = Bundle().apply {
-            putString(EXTRA_CODEC, codec)
-            putLong(EXTRA_DURATION_MS, durationMs)
-            coverUri?.let { putString(EXTRA_COVER_URI, it) }
-        }
-        return MediaItem.Builder()
-            .setMediaId(id)
-            .setUri(Uri.parse(uri))
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(title)
-                    .setArtist(artist)
-                    .setAlbumTitle(album)
-                    .setArtworkUri(coverUri?.let { Uri.parse(it) })
-                    .setExtras(extras)
-                    .build()
-            )
-            .build()
-    }
+    private fun ResumeItem.toMediaItem(): MediaItem =
+        buildMediaItem(id, uri, title, artist, album, codec, durationMs, coverUri)
 
     // ---------------------------------------------------------------- Widget y notificación
 
