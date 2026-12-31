@@ -290,6 +290,18 @@ fn finds_the_official_video_of_audio_only_songs() {
     assert_eq!(pick(&others, song("Un Artista", "Tema", 200.0)).as_deref(), Some("aaaaaaaaaa6"));
     assert_eq!(pick(&others, song("", "", 0.0)), None);
 
+    let live = [
+        v("bbbbbbbbbb1", "La K'onga - Yo Que Te Amé (En Vivo)", "Un fan", 200.0),
+        v("bbbbbbbbbb2", "Yo Que Te Amé - La Konga (En Vivo)", "La K'onga Oficial", 230.0),
+        v("bbbbbbbbbb3", "La K'onga - Amantes (En Vivo)", "La K'onga Oficial", 210.0),
+        v("bbbbbbbbbb4", "La K'onga - Amantes (Video Oficial)", "La K'onga Oficial", 215.0),
+        v("bbbbbbbbbb5", "La K'onga - Díganle (En Vivo) Video Oficial", "Otro canal", 200.0),
+    ];
+    let konga = |title: &str| pick(&live, song("La K'onga", title, 205.0));
+    assert_eq!(konga("Yo Que Te Amé").as_deref(), Some("bbbbbbbbbb2"));
+    assert_eq!(konga("Amantes").as_deref(), Some("bbbbbbbbbb4"));
+    assert_eq!(konga("Díganle"), None);
+
     let json = serde_json::json!({ "entries": [
         { "id": "rMqayQ-U74s", "title": "T", "uploader": "U", "channel": null, "duration": 227.0 },
         { "id": "UCxxxxxxxxxxxxxxxxxxxxxx", "title": "Un canal" }
@@ -311,7 +323,7 @@ fn downloads_a_playlist_from_a_local_server() {
     };
     let cancel = DownloadCancel::default();
     let info = inspect_playlist(&feed, &cancel).unwrap();
-    assert_eq!(info.entries.len(), 3);
+    assert_eq!(info.entries.len(), 4);
 
     let run = |i: usize| {
         let request = QuickDownloadRequest {
@@ -334,6 +346,12 @@ fn downloads_a_playlist_from_a_local_server() {
     assert!(run(2).is_err());
     let files = fs::read_dir(&base).unwrap().count();
     assert_eq!(files, 2, "no tienen que quedar archivos a medio bajar");
+
+    // Con tildes y eñes también se encuentra el archivo guardado
+    let accented = run(3).unwrap();
+    assert!(accented.saved_audio_path.is_file());
+    assert!(read_track_metadata(&accented.saved_audio_path).is_some());
+    fs::remove_file(accented.saved_audio_path).unwrap();
 
     // Dos a la vez no se pisan los archivos temporales
     let both = std::thread::scope(|s| {

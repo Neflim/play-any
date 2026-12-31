@@ -42,8 +42,8 @@ android {
         applicationId = "com.neflim.playany"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "1.0.8"
+        versionCode = 19
+        versionName = "1.0.9"
 
         // Strip 80+ unused foreign locale tables from Material3 / Media3 resources.arsc
         androidResources {

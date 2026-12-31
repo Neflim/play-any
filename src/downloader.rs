@@ -353,7 +353,7 @@ pub fn pick_music_video<'a>(
             continue;
         }
         if extra(&[
-            "audio", "live", "vivo", "concert", "cover", "karaoke", "reaction", "instrumental",
+            "audio", "cover", "karaoke", "reaction", "instrumental",
             "remix", "teaser", "trailer", "behind", "making", "sub", "subtitulado", "subtitulada",
             "traducida", "sped", "slowed", "8d", "nightcore", "hour", "hours", "hora", "horas",
             "tutorial", "choreography", "dance", "mashup",
@@ -368,13 +368,17 @@ pub fn pick_music_video<'a>(
         }
 
         let channel = words(&c.channel).concat();
-        let channel = channel.strip_suffix("vevo").unwrap_or(&channel);
-        let channel = channel.strip_suffix("official").unwrap_or(channel);
-        let own_channel = artists.iter().any(|a| a == channel);
+        let own_channel = artists.iter().any(|a| {
+            channel.strip_prefix(a.as_str()).is_some_and(|rest| {
+                matches!(rest, "" | "vevo" | "official" | "oficial" | "tv" | "music" | "musica")
+            })
+        });
         let joined = cand.concat();
         let named = artists.iter().any(|a| joined.contains(a.as_str()));
         let official = has("official") || has("oficial");
-        if !own_channel && !(named && official) {
+        // En cumbia y cuarteto el video oficial suele ser en vivo: vale solo si lo subió el artista
+        let live = extra(&["live", "vivo", "concert", "concierto"]);
+        if !own_channel && (live || !(named && official)) {
             continue;
         }
 
@@ -387,6 +391,9 @@ pub fn pick_music_video<'a>(
         }
         if ["video", "videoclip", "mv"].iter().any(|w| has(w)) {
             score += 3;
+        }
+        if live {
+            score -= 7;
         }
         // Se mueven, pero son el último recurso
         if extra(&["lyric", "lyrics", "letra", "letras", "visualizer", "visualiser"]) {
@@ -584,7 +591,9 @@ where
     let mut cmd = ytdlp_command()?;
     cmd.args(["--newline", "--no-quiet", "--progress", "--progress-template"])
         .arg("download:DLPROG|%(progress._percent_str)s")
-        .args(["--no-simulate", "--print", "after_move:SAVED_FILE|%(filepath)s"])
+        // Como JSON (la `j`) la ruta llega solo con ASCII: el yt-dlp.exe de Windows no escribe
+        // en UTF-8 y las canciones con tilde se perdían
+        .args(["--no-simulate", "--print", "after_move:SAVED_FILE|%(filepath)j"])
         .arg("--ffmpeg-location")
         .arg(ffmpeg_dir()?)
         .args(["-P", &out_dir, "-P", &format!("temp:{}", work_dir.to_string_lossy())])
@@ -629,11 +638,8 @@ where
                 10.0 + pct_num * 0.8
             };
             emit(DownloadProgressEvent::new("downloading", scaled.clamp(10.0, 92.0), format!("Descargando audio ({:.0}%)...", pct_num)));
-        } else if let Some(path_str) = line.strip_prefix("SAVED_FILE|") {
-            let trimmed = path_str.trim();
-            if !trimmed.is_empty() {
-                saved_path = Some(PathBuf::from(trimmed));
-            }
+        } else if let Some(path) = line.strip_prefix("SAVED_FILE|") {
+            saved_path = serde_json::from_str(path).ok();
         } else if line.contains("[ExtractAudio]") || line.contains("[EmbedThumbnail]") {
             emit(DownloadProgressEvent::new("processing", if req.auto_canvas { 68.0 } else { 90.0 }, "Incrustando portada y metadatos..."));
         }

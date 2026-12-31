@@ -15,7 +15,7 @@ export const state = {
     ffmpeg_path: null,
     ytdlp_available: false,
     media_base_url: "http://media.localhost",
-    app_version: "1.0.8",
+    app_version: "1.0.9",
   },
   config: {
     folders: [],

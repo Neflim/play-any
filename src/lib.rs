@@ -1158,7 +1158,10 @@ async fn inspect_playlist_url(
         let _slot = slot;
         let mut info =
             inspect_playlist(&url, &st.download_cancel).map_err(|e| format!("{e:#}"))?;
-        let lib = st.library.lock();
+        // Primero mira la carpeta, para no volver a bajar algo que ya está
+        let cfg = st.config.lock().clone();
+        let mut lib = st.library.lock();
+        lib.rescan(&cfg);
         for entry in &mut info.entries {
             entry.already_in_library = lib
                 .tracks

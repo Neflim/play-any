@@ -830,7 +830,7 @@ function renderSettingsView() {
         <div class="spec-grid">
           <div class="spec-item">
             <div class="spec-label">Versión instalada</div>
-            <div class="spec-val">v${escapeHtml(lib.app_version || "1.0.8")}</div>
+            <div class="spec-val">v${escapeHtml(lib.app_version || "1.0.9")}</div>
           </div>
           <div class="spec-item">
             <div class="spec-label">Estado</div>
