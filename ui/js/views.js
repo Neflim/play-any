@@ -829,7 +829,7 @@ function renderSettingsView() {
         <div class="spec-grid">
           <div class="spec-item">
             <div class="spec-label">Versión instalada</div>
-            <div class="spec-val">v${escapeHtml(lib.app_version || "1.0.5")}</div>
+            <div class="spec-val">v${escapeHtml(lib.app_version || "1.0.6")}</div>
           </div>
           <div class="spec-item">
             <div class="spec-label">Estado</div>
@@ -985,8 +985,16 @@ function renderSettingsView() {
 
         <div class="toggle-row">
           <div>
-            <div style="font-size:13px;font-weight:700;">Exportar videos para el celu</div>
-            <div style="font-size:12px;color:var(--text-secondary);">Copia los Canvas de tus canciones a una carpeta. Pasala al celu y elegila en Play Any Android → Config → Videos en las canciones.</div>
+            <div style="font-size:13px;font-weight:700;">Dejar los videos listos para el celu</div>
+            <div style="font-size:12px;color:var(--text-secondary);">Guarda una copia de cada Canvas en la carpeta <b>Canvas</b> de tu música, con el nombre de su canción. Al pasar tu música al celu, los videos van incluidos.</div>
+          </div>
+          <button id="toggle-music-canvas" class="switch ${cfg.canvas_in_music_folder ? "on" : ""}" role="switch"></button>
+        </div>
+
+        <div class="toggle-row">
+          <div>
+            <div style="font-size:13px;font-weight:700;">Exportar videos a otra carpeta</div>
+            <div style="font-size:12px;color:var(--text-secondary);">Copia todos los Canvas donde elijas. En el celu, elegí esa carpeta en Config → Videos en las canciones.</div>
           </div>
           <button class="btn-secondary" id="settings-export-canvas">${Icons.canvas}<span>Exportar</span></button>
         </div>
@@ -1381,6 +1389,9 @@ function bindMainViewEvents(container, callbacks) {
   });
   container.querySelector("#toggle-auto-canvas")?.addEventListener("click", () => {
     callbacks.updatePreferences({ auto_match_canvas_by_id: !state.config.auto_match_canvas_by_id });
+  });
+  container.querySelector("#toggle-music-canvas")?.addEventListener("click", () => {
+    callbacks.setCanvasInMusicFolder(!state.config.canvas_in_music_folder);
   });
   container.querySelector("#toggle-sync-da")?.addEventListener("click", () => {
     callbacks.updatePreferences({ sync_download_any_folder: !state.config.sync_download_any_folder });

@@ -1,12 +1,12 @@
-# Play Any v1.0.5
+# Play Any v1.0.6
 
 Reproductor de música nativo para **Opus** y **FLAC** en **Windows PC** (Rust + Tauri v2) y **Android** (Kotlin + Jetpack Compose + Media3), diseñado para integrarse con [Download Any](https://github.com/Leaandroo/download-any) y controles multimedia de Windows (SMTC / Mezcladora).
 
-## Descargas oficiales (v1.0.5)
+## Descargas oficiales (v1.0.6)
 
 Desde [GitHub Releases](https://github.com/Neflim/play-any/releases/latest):
 
-- **Windows (Instalador oficial):** `Play-Any-1.0.5-Setup.exe` — instalador en español con Menú Inicio, acceso directo en Escritorio y desinstalador limpio (sin UAC).
+- **Windows (Instalador oficial):** `Play-Any-1.0.6-Setup.exe` — instalador en español con Menú Inicio, acceso directo en Escritorio y desinstalador limpio (sin UAC).
 - **Windows (Portable):** `play-any.exe` — ejecutable único sin instalación (~7,9 MB).
 - **Android:** `play-any-android.apk` — APK firmado permanentemente (~2,0 MB) con actualización automática en 1 toque desde la app.
 
@@ -28,7 +28,7 @@ Desde [GitHub Releases](https://github.com/Neflim/play-any/releases/latest):
   - **Ecualizador gráfico de 10 bandas** con 6 presets + limitador suave, **normalización opcional**, **crossfade equal-power** y controles multimedia de Windows (`souvlaki`, compatible con **Mezcladora**).
 - **Personalización, Canvas y Escritorio**:
   - Portadas personalizadas para Playlists, Artistas y Canciones + collage 2×2 automático, selección múltiple (`Ctrl+Clic` / `Shift+Clic`), Drag & Drop y sugerencias de recientes.
-  - **Canvas en loop (10s+)** con Modo Cine (`F`) y Estudio de Canvas vía `ffmpeg` de Download Any, **exportación de los videos para el celu**, **Mini-reproductor flotante** (`Ctrl+M`), **Discord Rich Presence**, **Descarga rápida** y **Actualizador en 1 clic**.
+  - **Canvas en loop (10s+)** con Modo Cine (`F`) y Estudio de Canvas vía `ffmpeg` de Download Any, **exportación de los videos para el celu**, **Mini-reproductor flotante** (`Ctrl+M`), **Discord Rich Presence**, **Descarga rápida de canciones y playlists completas** y **Actualizador en 1 clic**.
 
 ### Play Any para Android (`android/`)
 - **Widget 4×2 completo (v1.0.0)**: redimensionable con portada grande, insignia de códec, título/artista, botón **Me gusta**, barra de progreso + tiempos, controles *Anterior · Play/Pausa · Siguiente* que retoman la última canción aunque Android haya cerrado la app, 5 diseños que se adaptan al tamaño y botón **Agregar widget a mi pantalla** en 1 toque desde *Configuración*.

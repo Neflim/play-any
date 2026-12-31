@@ -20,6 +20,8 @@ pub struct AppConfig {
     pub folders: Vec<String>,
     pub sync_download_any_folder: bool,
     pub auto_match_canvas_by_id: bool,
+    /// Guarda una copia de cada Canvas en `<música>/Canvas`, para que viaje al copiar la música al celu
+    pub canvas_in_music_folder: bool,
     pub preferred_download_any_format: Option<String>,
     /// Legacy v0.1–v0.4 combined visual theme (retained for automatic v0.5 migration)
     pub ui_theme: String,
@@ -66,6 +68,7 @@ impl Default for AppConfig {
             folders,
             sync_download_any_folder: true,
             auto_match_canvas_by_id: true,
+            canvas_in_music_folder: false,
             preferred_download_any_format: None,
             ui_theme: "spotify".to_string(),
             ui_layout: "spotify".to_string(),
@@ -158,6 +161,11 @@ impl AppConfig {
 
     pub fn canvases_dir() -> PathBuf {
         Self::data_dir().join("canvases")
+    }
+
+    /// Carpeta `Canvas` dentro de la carpeta de música principal.
+    pub fn music_canvas_dir(&self) -> Option<PathBuf> {
+        self.folders.first().map(|f| PathBuf::from(f).join("Canvas"))
     }
 
     pub fn state_path() -> PathBuf {

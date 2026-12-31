@@ -33,6 +33,8 @@ import {
   openMultiAddModal,
   openQuickDownloadModal,
   renderQuickDownloadModal,
+  showPlaylistResult,
+  updateDownloadProgress,
   renderMiniPlayer,
   invalidateMiniCache,
 } from "./modals.js";
@@ -575,6 +577,15 @@ function openEditTrackModal(trackId) {
 }
 
 // ======================= Shared Callbacks =======================
+/** Con la ventana de descarga cerrada, el avance queda a la vista en el botón de arriba. */
+function renderDownloadButton() {
+  const label = state.downloading
+    ? `Descargando ${Math.round(state.downloadProgress?.percent || 0)}%`
+    : "Descargar";
+  const span = document.querySelector("#btn-quick-download span");
+  if (span) span.textContent = label;
+}
+
 const callbacks = {
   navigateTo(type, param = null) {
     state.selectMode = false;
@@ -824,11 +835,58 @@ const callbacks = {
       document.getElementById("modal-download").classList.remove("open");
       toast("¡Canción descargada y agregada a tu biblioteca!");
     } catch (e) {
-      toast(`Error al descargar: ${e}`, "err");
+      const cancelled = String(e).includes("cancelada");
+      toast(cancelled ? "Descarga cancelada" : `Error al descargar: ${e}`, cancelled ? undefined : "err");
     } finally {
       state.downloading = false;
       state.downloadProgress = null;
       renderQuickDownloadModal(callbacks);
+      renderDownloadButton();
+    }
+  },
+
+  inspectPlaylist(url) {
+    return invoke("inspect_playlist_url", { url });
+  },
+
+  async startPlaylistDownload(req) {
+    state.downloading = true;
+    state.downloadProgress = { stage: "starting", percent: 0, detail: "Iniciando descarga..." };
+    showPlaylistResult(null, callbacks);
+    renderDownloadButton();
+    let result = null;
+    try {
+      result = await invoke("download_playlist", { request: req });
+      const failed = result.failed.length;
+      toast(
+        result.cancelled
+          ? `Descarga cancelada: ${result.downloaded} canciones nuevas`
+          : `"${result.title}": ${result.downloaded} canciones nuevas${failed ? `, ${failed} fallaron` : ""}`,
+        failed && !result.cancelled ? "err" : undefined
+      );
+    } catch (e) {
+      toast(`Error al descargar la playlist: ${e}`, "err");
+    } finally {
+      state.downloading = false;
+      state.downloadProgress = null;
+      showPlaylistResult(result, callbacks);
+      renderDownloadButton();
+    }
+  },
+
+  async cancelDownload() {
+    await invoke("cancel_download").catch(() => {});
+  },
+
+  async setCanvasInMusicFolder(enabled) {
+    await callbacks.updatePreferences({ canvas_in_music_folder: enabled });
+    if (!enabled) return;
+    const res = await invoke("sync_music_canvas_folder").catch(() => null);
+    if (!res) {
+      toast("No se pudieron copiar los videos a tu carpeta de música", "err");
+    } else {
+      const total = res.copied + res.already_there;
+      toast(`${total} ${total === 1 ? "video listo" : "videos listos"} en la carpeta Canvas de tu música`);
     }
   },
 
@@ -1117,6 +1175,7 @@ const callbacks = {
     state.config = { ...state.config, ...partial };
     const snap = await invoke("update_preferences", {
       autoMatchCanvasById: partial.auto_match_canvas_by_id ?? null,
+      canvasInMusicFolder: partial.canvas_in_music_folder ?? null,
       syncDownloadAnyFolder: partial.sync_download_any_folder ?? null,
       showCanvasPanel: partial.show_canvas_panel ?? null,
       uiTheme: null,
@@ -1572,10 +1631,10 @@ async function bindTauriEvents() {
   });
 
   await tauriEvent.listen("download-progress", (ev) => {
+    if (!state.downloading) return;
     state.downloadProgress = ev.payload;
-    if (document.getElementById("modal-download")?.classList.contains("open")) {
-      renderQuickDownloadModal(callbacks);
-    }
+    renderDownloadButton();
+    updateDownloadProgress(ev.payload);
   });
 
   // Commands triggered from the Steam-style Tray Menu or Windows Taskbar Jump List

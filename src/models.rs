@@ -169,6 +169,52 @@ pub struct DownloadProgressEvent {
     pub detail: String,
 }
 
+/// Una canción de una playlist, tal como la informa yt-dlp antes de descargarla.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PlaylistEntry {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    /// Ya está en la biblioteca (mismo ID de YouTube).
+    #[serde(default)]
+    pub already_in_library: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PlaylistInfo {
+    pub title: String,
+    pub entries: Vec<PlaylistEntry>,
+    /// Videos privados o borrados, que no se pueden descargar.
+    pub unavailable: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlaylistDownloadRequest {
+    pub title: String,
+    pub entries: Vec<PlaylistEntry>,
+    pub format: String,
+    pub auto_canvas: bool,
+    pub create_playlist: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PlaylistDownloadSummary {
+    pub title: String,
+    pub total: usize,
+    pub downloaded: usize,
+    pub already_there: usize,
+    pub canvases: usize,
+    pub failed: Vec<PlaylistFailure>,
+    pub cancelled: bool,
+    pub playlist_created: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PlaylistFailure {
+    pub title: String,
+    pub error: String,
+}
+
 /// Resultado de exportar los Canvas para el celu.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CanvasExportSummary {

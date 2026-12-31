@@ -1,12 +1,16 @@
 use play_any_lib::audio::dsp::AudioDsp;
 use play_any_lib::canvas::{
-    VideoIndex, export_canvases, extract_youtube_id, probe_video, trim_canvas_clip,
+    VideoIndex, export_canvases, extract_youtube_id, is_still_image_clip, probe_video,
+    remove_exported_copy, trim_canvas_clip,
 };
 use play_any_lib::config::{
-    find_ffmpeg_binary, is_valid_ui_layout, is_valid_ui_palette, migrate_legacy_theme,
+    AppConfig, find_ffmpeg_binary, is_valid_ui_layout, is_valid_ui_palette, migrate_legacy_theme,
+};
+use play_any_lib::downloader::{
+    DownloadCancel, inspect_playlist, parse_playlist, run_quick_download,
 };
 use play_any_lib::library::metadata::read_track_metadata;
-use play_any_lib::models::CanvasTrimRequest;
+use play_any_lib::models::{CanvasTrimRequest, QuickDownloadRequest};
 use play_any_lib::updater::{is_newer_version, parse_semver};
 use std::fs::{self, File};
 use std::path::Path;
@@ -172,6 +176,96 @@ fn exports_canvases_with_the_song_file_name() {
 
     let again = export_canvases(&items[..1], &dest).unwrap();
     assert_eq!((again.copied, again.already_there), (0, 1));
+    fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn removes_only_its_own_copy_from_the_music_folder() {
+    let base = std::env::temp_dir().join(format!("play_any_copy_{}", std::process::id()));
+    fs::create_dir_all(&base).unwrap();
+    let canvas = base.join("abc.mp4");
+    fs::write(&canvas, b"video").unwrap();
+    let own = base.join("Tema.mp4");
+    let foreign = base.join("Otro.mp4");
+    fs::write(&own, b"video").unwrap();
+    fs::write(&foreign, b"un video puesto a mano").unwrap();
+
+    remove_exported_copy(&canvas, Path::new("Tema.opus"), &base);
+    remove_exported_copy(&canvas, Path::new("Otro.opus"), &base);
+    assert!(!own.exists());
+    assert!(foreign.exists());
+    assert!(canvas.exists());
+    fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn reads_playlists_skipping_what_cannot_be_downloaded() {
+    let json = serde_json::json!({
+        "_type": "playlist",
+        "title": "Album - Mi disco",
+        "extractor_key": "YoutubeTab",
+        "entries": [
+            { "id": "dQw4w9WgXcQ", "title": "Uno", "ie_key": "Youtube", "url": "https://music.youtube.com/watch?v=dQw4w9WgXcQ" },
+            { "id": "oKxuiw3iMBE", "title": "[Private video]", "ie_key": "Youtube" },
+            null,
+            { "id": "dQw4w9WgXcQ", "title": "Repetida", "ie_key": "Youtube" },
+            { "id": "UCxxxxxxxxxxxxxxxxxxxxxx", "title": "Un canal", "ie_key": "YoutubeTab" },
+            { "id": "77", "title": "De otro sitio", "ie_key": "Soundcloud", "url": "https://soundcloud.com/a/b" },
+            { "id": "88", "title": "Enlace raro", "ie_key": "Generic", "url": "--exec=calc" }
+        ]
+    });
+    let info = parse_playlist(&json);
+    assert_eq!(info.title, "Mi disco");
+    assert_eq!(info.unavailable, 2);
+    let urls: Vec<_> = info.entries.iter().map(|e| e.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        ["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "https://soundcloud.com/a/b"]
+    );
+    assert!(parse_playlist(&serde_json::json!({ "title": "Un video" })).entries.is_empty());
+}
+
+/// Descarga real contra un servidor local. Uso:
+/// PLAY_ANY_TEST_FEED=http://127.0.0.1:8000/lista.xml cargo test -- --ignored playlist_from_a_local_server
+#[test]
+#[ignore]
+fn downloads_a_playlist_from_a_local_server() {
+    let feed = std::env::var("PLAY_ANY_TEST_FEED").expect("falta PLAY_ANY_TEST_FEED");
+    let base = std::env::temp_dir().join(format!("play_any_feed_{}", std::process::id()));
+    fs::create_dir_all(&base).unwrap();
+    let config = AppConfig {
+        folders: vec![base.to_string_lossy().into_owned()],
+        ..AppConfig::default()
+    };
+    let cancel = DownloadCancel::default();
+    let info = inspect_playlist(&feed, &cancel).unwrap();
+    assert_eq!(info.entries.len(), 3);
+
+    let run = |i: usize| {
+        let request = QuickDownloadRequest {
+            url: info.entries[i].url.clone(),
+            format: "opus".into(),
+            auto_canvas: true,
+        };
+        run_quick_download(&request, &config, &cancel, |_| {})
+    };
+    let clip = run(0).unwrap();
+    assert!(clip.saved_audio_path.is_file());
+    let canvas = clip.canvas_path.expect("el videoclip tiene que dar un Canvas");
+    assert!((probe_video(&canvas).unwrap().duration_secs - 10.0).abs() < 0.5);
+    assert!(!is_still_image_clip(&canvas));
+
+    let still = run(1).unwrap();
+    assert!(still.saved_audio_path.is_file());
+    assert!(still.canvas_path.is_none(), "la tapa quieta no es un Canvas");
+
+    assert!(run(2).is_err());
+    let files = fs::read_dir(&base).unwrap().count();
+    assert_eq!(files, 2, "no tienen que quedar archivos a medio bajar");
+
+    cancel.cancel();
+    assert!(run(0).is_err());
+    let _ = fs::remove_file(canvas);
     fs::remove_dir_all(&base).unwrap();
 }
 

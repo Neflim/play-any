@@ -345,3 +345,48 @@ pub fn export_canvases(items: &[(PathBuf, PathBuf)], dest: &Path) -> Result<Canv
     }
     Ok(summary)
 }
+
+/// Borra la copia que se guardó en la carpeta de música, solo si es idéntica en tamaño al Canvas
+/// de Play Any: un video que haya puesto el usuario con el mismo nombre no se toca.
+pub fn remove_exported_copy(canvas: &Path, song: &Path, dir: &Path) {
+    let (Some(stem), Some(ext)) = (
+        song.file_stem().and_then(|s| s.to_str()),
+        canvas.extension().and_then(|e| e.to_str()),
+    ) else {
+        return;
+    };
+    let copy = dir.join(format!("{stem}.{}", ext.to_ascii_lowercase()));
+    if copy == canvas {
+        return;
+    }
+    if let (Ok(a), Ok(b)) = (fs::metadata(canvas), fs::metadata(&copy))
+        && a.len() == b.len()
+    {
+        let _ = fs::remove_file(copy);
+    }
+}
+
+/// Muchas canciones de YouTube Music son la tapa quieta con audio: no sirven como Canvas.
+/// Devuelve `true` solo si ffmpeg confirma que casi todo el clip está congelado.
+pub fn is_still_image_clip(clip: &Path) -> bool {
+    let Some(ffmpeg) = find_ffmpeg_binary() else {
+        return false;
+    };
+    let Ok(probe) = probe_video(clip) else {
+        return false;
+    };
+    if probe.duration_secs < 2.0 {
+        return false;
+    }
+    let Ok(out) = hidden_command(&ffmpeg)
+        .args(["-hide_banner", "-nostats", "-i"])
+        .arg(clip)
+        .args(["-vf", &format!("freezedetect=n=0.001:d={:.2}", probe.duration_secs * 0.9)])
+        .args(["-an", "-f", "null", "-"])
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    String::from_utf8_lossy(&out.stderr).contains("freeze_start")
+}
