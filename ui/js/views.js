@@ -14,6 +14,7 @@ import {
   codecClass,
   getFilteredTracks,
   progressWidth,
+  shuffled,
   toggleRow,
 } from "./state.js";
 
@@ -829,7 +830,7 @@ function renderSettingsView() {
         <div class="spec-grid">
           <div class="spec-item">
             <div class="spec-label">Versión instalada</div>
-            <div class="spec-val">v${escapeHtml(lib.app_version || "1.0.7")}</div>
+            <div class="spec-val">v${escapeHtml(lib.app_version || "1.0.8")}</div>
           </div>
           <div class="spec-item">
             <div class="spec-label">Estado</div>
@@ -1353,8 +1354,8 @@ function bindMainViewEvents(container, callbacks) {
     btn.addEventListener("click", () => {
       const ids = btn.dataset.shuffleList.split(",").filter(Boolean);
       if (!ids.length) return;
-      const shuffled = [...ids].sort(() => Math.random() - 0.5);
-      callbacks.playTrack(shuffled[0], shuffled);
+      const mixed = shuffled(ids);
+      callbacks.playTrack(mixed[0], mixed);
     });
   });
 

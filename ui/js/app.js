@@ -726,6 +726,8 @@ const callbacks = {
 
   async toggleShuffle() {
     applyPlaybackUpdate(await invoke("toggle_shuffle"));
+    // Cambió el orden de lo que sigue
+    renderRightPanel();
   },
 
   async cycleRepeat() {
@@ -1431,9 +1433,7 @@ function bindShellEvents() {
   });
   document.getElementById("btn-next").addEventListener("click", () => callbacks.nextTrack());
   document.getElementById("btn-prev").addEventListener("click", () => callbacks.prevTrack());
-  document.getElementById("btn-shuffle").addEventListener("click", async () => {
-    applyPlaybackUpdate(await invoke("toggle_shuffle"));
-  });
+  document.getElementById("btn-shuffle").addEventListener("click", () => callbacks.toggleShuffle());
   document.getElementById("btn-repeat").addEventListener("click", async () => {
     applyPlaybackUpdate(await invoke("cycle_repeat"));
   });

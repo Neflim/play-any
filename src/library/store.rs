@@ -316,6 +316,10 @@ impl LibraryStore {
         self.tracks = tracks;
     }
 
+    pub fn track_ids(&self) -> Vec<String> {
+        self.tracks.iter().map(|t| t.id.clone()).collect()
+    }
+
     pub fn get_track(&self, id: &str) -> Option<&Track> {
         self.track_index.get(id).and_then(|&i| self.tracks.get(i))
     }

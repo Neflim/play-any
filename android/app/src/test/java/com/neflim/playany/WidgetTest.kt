@@ -14,6 +14,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.TextView
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.test.core.app.ApplicationProvider
 import com.neflim.playany.data.PlaybackResumeStore
@@ -211,6 +212,26 @@ class WidgetTest {
         controller.destroy()
         assertNull(PlayAnyPlaybackService.running)
         assertEquals("4", PlaybackResumeStore(context).load()!!.let { it.items[it.index].id })
+    }
+
+    @Test
+    fun shuffleGoesThroughEverySong() {
+        val controller = Robolectric.buildService(PlayAnyPlaybackService::class.java).create()
+        val player = controller.get().onGetSessionForTest()
+        player.shuffleModeEnabled = true
+        repeat(5) {
+            // Como al tocar una canción de la mitad de la lista
+            player.setMediaItems((1..30).map { MediaItem.Builder().setMediaId("$it").setUri("content://a/$it").build() }, 14, 0L)
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+            val heard = mutableSetOf(player.currentMediaItem!!.mediaId)
+            while (player.hasNextMediaItem()) {
+                player.seekToNextMediaItem()
+                heard += player.currentMediaItem!!.mediaId
+            }
+            assertEquals(30, heard.size)
+            player.clearMediaItems()
+        }
+        controller.destroy()
     }
 
     @Test

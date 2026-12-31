@@ -15,7 +15,7 @@ export const state = {
     ffmpeg_path: null,
     ytdlp_available: false,
     media_base_url: "http://media.localhost",
-    app_version: "1.0.7",
+    app_version: "1.0.8",
   },
   config: {
     folders: [],
@@ -229,4 +229,14 @@ export function toggleRow({ id, on, title, desc, control, disabled = false }) {
 /** Ancho de una barra de progreso; nunca queda vacía, para que se note que arrancó. */
 export function progressWidth(percent) {
   return `${Math.min(100, Math.max(2, percent))}%`;
+}
+
+/** Copia mezclada de la lista (Fisher-Yates), con todas las posiciones igual de probables. */
+export function shuffled(list) {
+  const out = [...list];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
 }

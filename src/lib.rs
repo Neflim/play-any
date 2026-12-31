@@ -9,6 +9,7 @@ pub mod library;
 pub mod media_keys;
 pub mod models;
 pub mod process;
+pub mod queue;
 pub mod taskbar_thumb;
 pub mod updater;
 pub mod webview_power;
@@ -36,6 +37,7 @@ use crate::models::{
     PlaylistFailure, PlaylistInfo, QuickDownloadRequest, RepeatMode,
     Track, UpdateCheckResult, VideoProbeInfo,
 };
+use crate::queue::PlayQueue;
 use http::{Response, StatusCode};
 use http_range::HttpRange;
 use parking_lot::Mutex;
@@ -54,19 +56,11 @@ use tauri::{
 };
 use tauri_plugin_dialog::DialogExt;
 
-#[derive(Debug, Default)]
-struct QueueState {
-    track_ids: Vec<String>,
-    current_index: Option<usize>,
-    shuffle: bool,
-    repeat_mode: RepeatMode,
-}
-
 pub struct AppState {
     config: Mutex<AppConfig>,
     library: Mutex<LibraryStore>,
     engine: Mutex<Option<AudioEngine>>,
-    queue: Mutex<QueueState>,
+    queue: Mutex<PlayQueue>,
     watcher: Mutex<Option<FolderWatcher>>,
     media_controls: Mutex<Option<OsMediaControls>>,
     taskbar_thumb: Mutex<Option<TaskbarThumbToolbar>>,
@@ -89,12 +83,7 @@ impl AppState {
         let discord_enabled = cfg.discord_rpc_enabled;
         let mut lib = LibraryStore::new();
         lib.rescan(&cfg);
-        let queue = QueueState {
-            track_ids: lib.tracks.iter().map(|t| t.id.clone()).collect(),
-            current_index: None,
-            shuffle: cfg.shuffle,
-            repeat_mode: cfg.repeat_mode,
-        };
+        let queue = PlayQueue::new(lib.track_ids(), cfg.shuffle, cfg.repeat_mode);
         Self {
             config: Mutex::new(cfg),
             library: Mutex::new(lib),
@@ -159,7 +148,7 @@ impl AppState {
             .cloned();
         let queue_vec = q.track_ids.clone();
         let queue_index = q.current_index;
-        let shuffle = q.shuffle;
+        let shuffle = q.shuffle();
         let repeat_mode = q.repeat_mode;
         drop(q);
 
@@ -243,7 +232,7 @@ impl AppState {
             (
                 q.current_index.and_then(|i| q.track_ids.get(i)).cloned(),
                 q.current_index,
-                q.shuffle,
+                q.shuffle(),
                 q.repeat_mode,
             )
         };
@@ -393,27 +382,9 @@ impl AppState {
     }
 
     fn play_track_by_id_now(&self, track_id: &str) {
-        let idx = {
-            let mut q = self.queue.lock();
-            if let Some(pos) = q.track_ids.iter().position(|id| id == track_id) {
-                pos
-            } else {
-                let all_ids: Vec<String> = self
-                    .library
-                    .lock()
-                    .tracks
-                    .iter()
-                    .map(|t| t.id.clone())
-                    .collect();
-                if let Some(pos) = all_ids.iter().position(|id| id == track_id) {
-                    q.track_ids = all_ids;
-                    pos
-                } else {
-                    q.track_ids.insert(0, track_id.to_string());
-                    0
-                }
-            }
-        };
+        let known = self.queue.lock().track_ids.iter().any(|id| id == track_id);
+        let list = (!known).then(|| self.library.lock().track_ids());
+        let idx = self.queue.lock().select(track_id, list);
         let _ = self.start_track_at_index(idx, true, false);
     }
 
@@ -485,26 +456,7 @@ impl AppState {
     }
 
     fn advance_track(&self, from_auto_end: bool) -> PlaybackStatus {
-        let next_idx = {
-            let q = self.queue.lock();
-            if q.track_ids.is_empty() {
-                None
-            } else {
-                let len = q.track_ids.len();
-                let cur = q.current_index.unwrap_or(0);
-                if from_auto_end && q.repeat_mode == RepeatMode::One {
-                    Some(cur)
-                } else if q.shuffle && len > 1 {
-                    Some(pick_pseudo_random_index(len, cur))
-                } else if cur + 1 < len {
-                    Some(cur + 1)
-                } else if q.repeat_mode == RepeatMode::All || !from_auto_end {
-                    Some(0)
-                } else {
-                    None
-                }
-            }
-        };
+        let next_idx = self.queue.lock().next_index(from_auto_end);
 
         if let Some(idx) = next_idx {
             if let Ok(status) = self.start_track_at_index(idx, true, true) {
@@ -520,6 +472,20 @@ impl AppState {
             self.discord_rpc.clear();
         }
         self.emit_playback()
+    }
+
+    fn toggle_shuffle(&self) {
+        let shuffle = self.queue.lock().toggle_shuffle();
+        let mut cfg = self.config.lock();
+        cfg.shuffle = shuffle;
+        cfg.save();
+    }
+
+    fn cycle_repeat(&self) {
+        let repeat_mode = self.queue.lock().cycle_repeat();
+        let mut cfg = self.config.lock();
+        cfg.repeat_mode = repeat_mode;
+        cfg.save();
     }
 
     fn previous_track(&self) -> PlaybackStatus {
@@ -538,20 +504,7 @@ impl AppState {
             return self.emit_playback();
         }
 
-        let prev_idx = {
-            let q = self.queue.lock();
-            if q.track_ids.is_empty() {
-                None
-            } else {
-                let len = q.track_ids.len();
-                let cur = q.current_index.unwrap_or(0);
-                if cur > 0 {
-                    Some(cur - 1)
-                } else {
-                    Some(len - 1)
-                }
-            }
-        };
+        let prev_idx = self.queue.lock().previous_index();
 
         if let Some(idx) = prev_idx
             && let Ok(status) = self.start_track_at_index(idx, true, false)
@@ -601,21 +554,6 @@ impl AppState {
     }
 }
 
-fn pick_pseudo_random_index(len: usize, exclude: usize) -> usize {
-    if len <= 1 {
-        return 0;
-    }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos() as usize)
-        .unwrap_or(1);
-    let mut idx = nanos % len;
-    if idx == exclude {
-        idx = (idx + 1) % len;
-    }
-    idx
-}
-
 // ======================= Library & Folder Commands =======================
 
 #[tauri::command]
@@ -633,7 +571,7 @@ fn rescan_library(state: State<'_, Arc<AppState>>) -> LibrarySnapshot {
 
     let mut q = state.queue.lock();
     if q.track_ids.is_empty() {
-        q.track_ids = snap.tracks.iter().map(|t| t.id.clone()).collect();
+        q.fill(snap.tracks.iter().map(|t| t.id.clone()).collect());
     }
     snap
 }
@@ -696,21 +634,7 @@ fn play_track(
     track_id: String,
     queue_ids: Option<Vec<String>>,
 ) -> Result<PlaybackStatus, String> {
-    let target_idx = {
-        let mut q = state.queue.lock();
-        if let Some(new_queue) = queue_ids
-            && !new_queue.is_empty()
-        {
-            q.track_ids = new_queue;
-        }
-        if let Some(pos) = q.track_ids.iter().position(|id| id == &track_id) {
-            pos
-        } else {
-            q.track_ids.push(track_id.clone());
-            q.track_ids.len() - 1
-        }
-    };
-
+    let target_idx = state.queue.lock().select(&track_id, queue_ids);
     state.start_track_at_index(target_idx, true, false)
 }
 
@@ -782,35 +706,13 @@ fn toggle_mute(state: State<'_, Arc<AppState>>) -> PlaybackStatus {
 
 #[tauri::command]
 fn toggle_shuffle(state: State<'_, Arc<AppState>>) -> PlaybackStatus {
-    let now_shuffle = {
-        let mut q = state.queue.lock();
-        q.shuffle = !q.shuffle;
-        q.shuffle
-    };
-    {
-        let mut cfg = state.config.lock();
-        cfg.shuffle = now_shuffle;
-        cfg.save();
-    }
+    state.toggle_shuffle();
     state.playback_status()
 }
 
 #[tauri::command]
 fn cycle_repeat(state: State<'_, Arc<AppState>>) -> PlaybackStatus {
-    let next_mode = {
-        let mut q = state.queue.lock();
-        q.repeat_mode = match q.repeat_mode {
-            RepeatMode::Off => RepeatMode::All,
-            RepeatMode::All => RepeatMode::One,
-            RepeatMode::One => RepeatMode::Off,
-        };
-        q.repeat_mode
-    };
-    {
-        let mut cfg = state.config.lock();
-        cfg.repeat_mode = next_mode;
-        cfg.save();
-    }
+    state.cycle_repeat();
     state.playback_status()
 }
 
@@ -846,43 +748,27 @@ fn set_audio_dsp(
 
 #[tauri::command]
 fn add_to_queue(state: State<'_, Arc<AppState>>, track_id: String) -> PlaybackStatus {
-    state.queue.lock().track_ids.push(track_id);
+    state.queue.lock().push(track_id);
     state.playback_status()
 }
 
 #[tauri::command]
 fn add_tracks_to_queue(state: State<'_, Arc<AppState>>, track_ids: Vec<String>) -> PlaybackStatus {
-    state.queue.lock().track_ids.extend(track_ids);
+    let mut q = state.queue.lock();
+    track_ids.into_iter().for_each(|id| q.push(id));
+    drop(q);
     state.playback_status()
 }
 
 #[tauri::command]
 fn play_next_in_queue(state: State<'_, Arc<AppState>>, track_id: String) -> PlaybackStatus {
-    let mut q = state.queue.lock();
-    let insert_at = q
-        .current_index
-        .map(|i| i + 1)
-        .unwrap_or(0)
-        .min(q.track_ids.len());
-    q.track_ids.insert(insert_at, track_id);
-    drop(q);
+    state.queue.lock().insert_next(track_id);
     state.playback_status()
 }
 
 #[tauri::command]
 fn remove_from_queue(state: State<'_, Arc<AppState>>, index: usize) -> PlaybackStatus {
-    let mut q = state.queue.lock();
-    if index < q.track_ids.len() {
-        q.track_ids.remove(index);
-        if let Some(cur) = q.current_index {
-            if index < cur {
-                q.current_index = Some(cur - 1);
-            } else if index == cur && cur >= q.track_ids.len() {
-                q.current_index = q.track_ids.len().checked_sub(1);
-            }
-        }
-    }
-    drop(q);
+    state.queue.lock().remove(index);
     state.playback_status()
 }
 
@@ -892,25 +778,7 @@ fn reorder_queue(
     from_index: usize,
     to_index: usize,
 ) -> PlaybackStatus {
-    let mut q = state.queue.lock();
-    let len = q.track_ids.len();
-    if from_index < len && to_index < len && from_index != to_index {
-        let item = q.track_ids.remove(from_index);
-        q.track_ids.insert(to_index, item);
-        if let Some(cur) = q.current_index {
-            let next_cur = if cur == from_index {
-                to_index
-            } else if from_index < cur && cur <= to_index {
-                cur - 1
-            } else if to_index <= cur && cur < from_index {
-                cur + 1
-            } else {
-                cur
-            };
-            q.current_index = Some(next_cur);
-        }
-    }
-    drop(q);
+    state.queue.lock().reorder(from_index, to_index);
     state.playback_status()
 }
 
@@ -1891,7 +1759,7 @@ fn get_tray_menu_data(state: State<'_, Arc<AppState>>) -> TrayMenuPayload {
         let q = state.queue.lock();
         (
             q.current_index.and_then(|i| q.track_ids.get(i)).cloned(),
-            q.shuffle,
+            q.shuffle(),
             q.repeat_mode,
         )
     };
@@ -1967,34 +1835,12 @@ fn tray_menu_action(
             let _ = app.emit("tray-menu-refresh", ());
         }
         "shuffle" => {
-            let next_val = {
-                let mut q = state.queue.lock();
-                q.shuffle = !q.shuffle;
-                q.shuffle
-            };
-            {
-                let mut cfg = state.config.lock();
-                cfg.shuffle = next_val;
-                cfg.save();
-            }
+            state.toggle_shuffle();
             state.emit_playback();
             let _ = app.emit("tray-menu-refresh", ());
         }
         "repeat" => {
-            let next_mode = {
-                let mut q = state.queue.lock();
-                q.repeat_mode = match q.repeat_mode {
-                    RepeatMode::Off => RepeatMode::All,
-                    RepeatMode::All => RepeatMode::One,
-                    RepeatMode::One => RepeatMode::Off,
-                };
-                q.repeat_mode
-            };
-            {
-                let mut cfg = state.config.lock();
-                cfg.repeat_mode = next_mode;
-                cfg.save();
-            }
+            state.cycle_repeat();
             state.emit_playback();
             let _ = app.emit("tray-menu-refresh", ());
         }

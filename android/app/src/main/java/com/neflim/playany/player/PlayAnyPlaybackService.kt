@@ -21,6 +21,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -32,6 +33,7 @@ import com.neflim.playany.data.UserStateStore
 import com.neflim.playany.model.EqPreset
 import com.neflim.playany.widget.PlayAnyWidgetProvider
 import com.neflim.playany.widget.WidgetTrackSnapshot
+import kotlin.random.Random
 
 object AudioEffectBridge {
     @Volatile
@@ -165,6 +167,7 @@ class PlayAnyPlaybackService : MediaSessionService() {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) exoPlayer.startShuffleHere()
                 refreshWidget()
                 saveProgress(exoPlayer)
             }
@@ -182,7 +185,10 @@ class PlayAnyPlaybackService : MediaSessionService() {
                 saveProgress(exoPlayer)
             }
 
-            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = saveProgress(exoPlayer)
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                exoPlayer.startShuffleHere()
+                saveProgress(exoPlayer)
+            }
 
             override fun onRepeatModeChanged(repeatMode: Int) = saveProgress(exoPlayer)
         })
@@ -247,6 +253,18 @@ class PlayAnyPlaybackService : MediaSessionService() {
             }
         }
         refreshWidget()
+    }
+
+    /**
+     * ExoPlayer ubica la canción actual en cualquier punto de la mezcla, y las que quedan antes no
+     * suenan nunca. Se rearma con la actual al principio, así pasa por todas.
+     */
+    @OptIn(UnstableApi::class)
+    private fun ExoPlayer.startShuffleHere() {
+        if (!shuffleModeEnabled || mediaItemCount < 2) return
+        val current = currentMediaItemIndex
+        val rest = (0 until mediaItemCount).filter { it != current }.shuffled()
+        setShuffleOrder(DefaultShuffleOrder(intArrayOf(current, *rest.toIntArray()), Random.nextLong()))
     }
 
     /** Redibuja el widget y retoma la barra de progreso (junta varios avisos seguidos en uno). */
