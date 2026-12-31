@@ -2,42 +2,36 @@ use crate::audio::cut_log::{
     BlockReport, CutCause, CutEvent, CutLog, CutTotals, CutTracker, unix_ms_now,
 };
 use crate::audio::deck::Deck;
-use crate::audio::dsp::AudioDsp;
+use crate::audio::dsp::{Equalizer, soft_limit};
 use crate::audio::priority::{AudioRole, raise_current_thread};
+use crate::audio::resample::Resampler;
+use crate::audio::source::AudioFile;
+use crate::audio::spectrum::Scope;
 use anyhow::{Context, Result, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, SampleFormat, Stream, StreamConfig};
 use parking_lot::Mutex;
-use std::fs::File;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
-use symphonia::core::codecs::audio::AudioDecoderOptions;
-use symphonia::core::codecs::registry::CodecRegistry;
-use symphonia::core::common::Tier;
-use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
-use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
-use symphonia::core::units::Time;
-use symphonia_opus::OpusDecoder;
 
 /// Segundos de música preparada por encima de lo que pide el crossfade.
 const READ_AHEAD_SECS: f64 = 4.0;
 /// Al bajar de esto se vuelve a llenar; así el decodificador duerme de a ratos largos.
 const REFILL_BELOW_SECS: f64 = 3.0;
-const MAX_CROSSFADE_SECS: u8 = 8;
+pub const MAX_CROSSFADE_SECS: u8 = 8;
 /// Lo mínimo que se prepara de un tema antes de pasar a él.
 const PRIME_SECS: f64 = 0.06;
+/// Cuánto antes del final se pide el tema siguiente cuando no hay crossfade.
+const JOIN_LEAD_SECS: f64 = 0.5;
 const FALLBACK_RATE: u32 = 48_000;
 const OUTPUT_RETRY: Duration = Duration::from_millis(700);
 const OUTPUT_CHECK: Duration = Duration::from_secs(2);
 
 /// Snapshot of live engine playback metrics.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct AudioSnapshot {
     pub is_playing: bool,
     pub position_secs: f64,
@@ -58,12 +52,57 @@ struct DspConfigAtomic {
     revision: u64,
 }
 
+/// Una canción para reproducir, con lo que ya se sabe de ella.
+#[derive(Debug, Clone)]
+pub struct TrackSource {
+    pub path: PathBuf,
+    pub label: String,
+    pub duration_secs: f64,
+    /// Ganancia fija que la lleva al nivel de las demás; se usa solo con la normalización activa.
+    pub gain: f32,
+    /// Parte que se reproduce, para saltear silencios.
+    pub start_secs: f64,
+    pub end_secs: Option<f64>,
+}
+
+impl TrackSource {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            label: String::new(),
+            duration_secs: 0.0,
+            gain: 1.0,
+            start_secs: 0.0,
+            end_secs: None,
+        }
+    }
+}
+
+/// Cómo se pasa de la canción que suena a la nueva.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transition {
+    /// Enseguida: la eligió el usuario.
+    Cut,
+    /// Botón Siguiente: con crossfade si está activado.
+    Skip,
+    /// Terminó la anterior: con crossfade o, si no, pegada a su último sonido.
+    Natural,
+}
+
+/// Avisos del motor. Se atienden de a uno, fuera del hilo de audio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineEvent {
+    /// Falta poco para que termine: es momento de pedir la siguiente.
+    NearEnd,
+    /// Terminó y no había nada después.
+    Finished,
+}
+
 enum EngineCommand {
     LoadAndPlay {
-        path: PathBuf,
-        codec_label: String,
-        known_duration: f64,
-        crossfade: bool,
+        track: TrackSource,
+        fade_secs: u8,
+        after_current: bool,
         seq: u64,
     },
     Stop,
@@ -97,7 +136,8 @@ fn cause_for(kind: u8) -> CutCause {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct DeckSwitch {
     deck: usize,
-    new_track: bool,
+    /// Esperar a que suene hasta la última muestra de la cola actual.
+    after_current: bool,
     fade_frames: u32,
     anchor_ms: u32,
 }
@@ -109,7 +149,7 @@ impl DeckSwitch {
         let fade = self.fade_frames.min((1 << Self::FADE_BITS) - 1);
         (1 << 63)
             | ((self.deck as u64 & 1) << 62)
-            | (u64::from(self.new_track) << 61)
+            | (u64::from(self.after_current) << 61)
             | (u64::from(fade) << 32)
             | u64::from(self.anchor_ms)
     }
@@ -117,7 +157,7 @@ impl DeckSwitch {
     fn unpack(v: u64) -> Option<Self> {
         (v != 0).then_some(Self {
             deck: ((v >> 62) & 1) as usize,
-            new_track: (v >> 61) & 1 == 1,
+            after_current: (v >> 61) & 1 == 1,
             fade_frames: (v >> 32) as u32 & ((1 << Self::FADE_BITS) - 1),
             anchor_ms: v as u32,
         })
@@ -127,6 +167,9 @@ impl DeckSwitch {
 struct SharedAudio {
     /// Mientras una cola suena, la otra se prepara con el tema siguiente o el punto buscado.
     decks: [Deck; 2],
+    /// Ganancia de normalización del tema que hay en cada cola.
+    deck_gain_bits: [AtomicU32; 2],
+    scope: Scope,
     pending_switch: AtomicU64,
     /// Último cambio pedido y último resuelto: si difieren, hay uno en camino.
     requested_seq: AtomicU64,
@@ -145,7 +188,8 @@ struct SharedAudio {
     active_codec: Mutex<Option<String>>,
     crossfade_secs: AtomicU8,
     dsp_config: Mutex<DspConfigAtomic>,
-    track_ended: AtomicBool,
+    near_end: AtomicBool,
+    finished: AtomicBool,
     shutting_down: AtomicBool,
     callbacks: AtomicU64,
     started: Instant,
@@ -160,6 +204,8 @@ impl SharedAudio {
             (rate as f64 * (f64::from(MAX_CROSSFADE_SECS) + READ_AHEAD_SECS + 1.0)) as usize;
         Self {
             decks: [Deck::new(capacity), Deck::new(capacity)],
+            deck_gain_bits: [1.0f32, 1.0].map(|g| AtomicU32::new(g.to_bits())),
+            scope: Scope::new(),
             pending_switch: AtomicU64::new(0),
             requested_seq: AtomicU64::new(0),
             resolved_seq: AtomicU64::new(0),
@@ -182,7 +228,8 @@ impl SharedAudio {
                 loudness_normalize: opts.loudness_normalize,
                 revision: 1,
             }),
-            track_ended: AtomicBool::new(false),
+            near_end: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             callbacks: AtomicU64::new(0),
             started: Instant::now(),
@@ -230,7 +277,7 @@ impl SharedAudio {
     }
 }
 
-/// Holds the pure-Rust audio playback engine (Symphonia 0.6 + `symphonia-opus` + CPAL + 10-band EQ + Loudness + Crossfade).
+/// Motor de audio: decodifica por adelantado, ecualiza, nivela y enlaza los temas.
 pub struct AudioEngine {
     cmd_tx: Sender<EngineCommand>,
     output_tx: Sender<OutputEvent>,
@@ -251,9 +298,9 @@ pub struct EngineInitOptions {
 }
 
 impl AudioEngine {
-    pub fn new<F>(opts: EngineInitOptions, on_track_ended: F) -> Result<Self>
+    pub fn new<F>(opts: EngineInitOptions, on_event: F) -> Result<Self>
     where
-        F: Fn() + Send + Sync + 'static,
+        F: Fn(EngineEvent) + Send + Sync + 'static,
     {
         let rate = default_output_rate().unwrap_or(FALLBACK_RATE);
         let shared = Arc::new(SharedAudio::new(&opts, rate));
@@ -264,13 +311,18 @@ impl AudioEngine {
         // El hilo de audio solo levanta una bandera; el aviso corre acá.
         let ended_shared = Arc::clone(&shared);
         let ended_thread = std::thread::Builder::new()
-            .name("play-any-track-ended".to_string())
+            .name("play-any-events".to_string())
             .spawn(move || {
                 // De acá sale el pedido del tema siguiente: si llega tarde, se corta el crossfade.
                 raise_current_thread(AudioRole::Decoder);
                 while !ended_shared.shutting_down.load(Ordering::Acquire) {
-                    if ended_shared.track_ended.swap(false, Ordering::AcqRel) {
-                        on_track_ended();
+                    if ended_shared.near_end.swap(false, Ordering::AcqRel) {
+                        on_event(EngineEvent::NearEnd);
+                    } else if ended_shared.finished.swap(false, Ordering::AcqRel) {
+                        // Si entretanto empezó otro tema, no terminó nada
+                        if !ended_shared.is_playing.load(Ordering::Acquire) {
+                            on_event(EngineEvent::Finished);
+                        }
                     } else {
                         std::thread::park();
                     }
@@ -317,38 +369,30 @@ impl AudioEngine {
         })
     }
 
-    pub fn load_and_play(
-        &self,
-        path: &Path,
-        codec_label: String,
-        known_duration: f64,
-        auto_play: bool,
-        allow_crossfade: bool,
-    ) -> Result<()> {
-        if !path.is_file() {
-            bail!("El archivo de audio no existe: {}", path.display());
+    pub fn load_and_play(&self, track: TrackSource, transition: Transition) -> Result<()> {
+        if !track.path.is_file() {
+            bail!("El archivo de audio no existe: {}", track.path.display());
         }
-        let crossfade = allow_crossfade
-            && auto_play
-            && self.shared.crossfade_secs.load(Ordering::Relaxed) > 0
+        let joins = transition != Transition::Cut
             && self.shared.has_active_track.load(Ordering::Acquire);
+        let fade_secs = if joins { self.shared.crossfade_secs.load(Ordering::Relaxed) } else { 0 };
+        let after_current = joins && fade_secs == 0 && transition == Transition::Natural;
 
         let seq = self
             .shared
-            .new_request(if crossfade { KIND_CROSSFADE } else { KIND_TRACK });
+            .new_request(if fade_secs > 0 { KIND_CROSSFADE } else { KIND_TRACK });
         self.shared.has_active_track.store(true, Ordering::Release);
         self.shared
             .duration_ms
-            .store((known_duration.max(0.0) * 1000.0) as u64, Ordering::Relaxed);
-        self.shared.set_anchor(0.0);
-        self.shared.is_playing.store(auto_play, Ordering::Release);
+            .store((track.duration_secs.max(0.0) * 1000.0) as u64, Ordering::Relaxed);
+        self.shared.set_anchor(track.start_secs);
+        self.shared.is_playing.store(true, Ordering::Release);
 
         self.cmd_tx
             .send(EngineCommand::LoadAndPlay {
-                path: path.to_path_buf(),
-                codec_label,
-                known_duration,
-                crossfade,
+                track,
+                fade_secs,
+                after_current,
                 seq,
             })
             .map_err(|_| anyhow::anyhow!("El hilo de audio se detuvo inesperadamente"))?;
@@ -422,6 +466,11 @@ impl AudioEngine {
 
     pub fn cut_totals(&self) -> CutTotals {
         self.cut_log.totals()
+    }
+
+    /// Nivel de cada banda de lo que está sonando (0 a 255), para el visualizador.
+    pub fn spectrum(&self) -> Vec<u8> {
+        self.shared.scope.bands(self.shared.device_sample_rate.load(Ordering::Relaxed))
     }
 
     /// Cuánto tardó en sonar el último adelantar o cambio de tema (`None` = todavía no sonó).
@@ -669,8 +718,11 @@ struct RenderState {
     play_ramp: f32,
     last_l: f32,
     last_r: f32,
-    dsp: AudioDsp,
+    eq: Equalizer,
     dsp_revision: u64,
+    normalize: bool,
+    /// 0 = sin normalizar, 1 = normalizado; pasa de uno a otro sin saltos.
+    normalize_mix: f32,
     tracker: CutTracker,
 }
 
@@ -687,15 +739,17 @@ impl RenderState {
             play_ramp: 0.0,
             last_l: 0.0,
             last_r: 0.0,
-            dsp: AudioDsp::new(rate),
+            eq: Equalizer::new(rate),
             dsp_revision: 0,
+            normalize: false,
+            normalize_mix: 0.0,
             tracker: CutTracker::new(cut_log.clone(), rate),
             shared,
         }
     }
 
     fn set_rate(&mut self, rate: u32) {
-        self.dsp = AudioDsp::new(rate);
+        self.eq = Equalizer::new(rate);
         self.dsp_revision = 0;
         self.tracker.set_rate(rate);
     }
@@ -711,18 +765,35 @@ impl RenderState {
         if let Some(cfg) = self.shared.dsp_config.try_lock()
             && cfg.revision != self.dsp_revision
         {
-            self.dsp.update_eq(cfg.eq_enabled, cfg.eq_bands);
-            self.dsp.set_normalize(cfg.loudness_normalize);
+            self.eq.update(cfg.eq_enabled, cfg.eq_bands);
+            self.normalize = cfg.loudness_normalize;
+            if self.dsp_revision == 0 {
+                self.normalize_mix = f32::from(u8::from(self.normalize));
+            }
             self.dsp_revision = cfg.revision;
         }
     }
 
-    fn take_switch(&mut self) {
-        let packed = self.shared.pending_switch.swap(0, Ordering::AcqRel);
+    /// Pasa a la cola nueva si hay una lista. Devuelve `true` si cambió.
+    fn take_switch(&mut self) -> bool {
+        let packed = self.shared.pending_switch.load(Ordering::Acquire);
         let Some(sw) = DeckSwitch::unpack(packed) else {
-            return;
+            return false;
         };
         let old = &self.shared.decks[self.deck];
+        if sw.after_current && old.len() > 0 {
+            return false;
+        }
+        // El decodificador pudo retirarla justo ahora
+        let taken = self.shared.pending_switch.compare_exchange(
+            packed,
+            0,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
+        if taken.is_err() {
+            return false;
+        }
         let frames = u64::from(sw.fade_frames).min(old.len() as u64);
         self.fade = (sw.deck != self.deck && frames > 1000).then(|| FadeOut {
             deck: self.deck,
@@ -734,9 +805,12 @@ impl RenderState {
         self.end_notified = false;
         self.awaiting_first_frame = true;
         self.shared.set_anchor_ms(u64::from(sw.anchor_ms));
-        if sw.new_track {
-            self.dsp.reset_for_new_track();
-        }
+        true
+    }
+
+    /// Ganancia del tema de esa cola antes de ecualizar.
+    fn deck_gain(&self, deck: usize) -> f32 {
+        f32::from_bits(self.shared.deck_gain_bits[deck].load(Ordering::Relaxed))
     }
 
     fn render(&mut self, out: &mut [f32], ch: usize) -> BlockReport {
@@ -747,10 +821,9 @@ impl RenderState {
         let frames_requested = out.len() / ch;
         let target_gain = shared.effective_gain();
         let ramp_step = 1.0 / 384.0;
-        let deck = &shared.decks[self.deck];
         // Se mira antes de leer: si ya terminó, lo que hay en la cola es todo lo que queda.
-        let eof = deck.is_eof();
-        let mut reader = deck.reader(u64::MAX);
+        let mut eof = shared.decks[self.deck].is_eof();
+        let mut reader = shared.decks[self.deck].reader(u64::MAX);
         let buffered = reader.remaining();
 
         if !shared.is_playing.load(Ordering::Acquire) {
@@ -778,19 +851,40 @@ impl RenderState {
             .fade
             .as_ref()
             .map(|f| shared.decks[f.deck].reader(f.end));
+        let mut gain = self.deck_gain(self.deck);
+        let tail_gain = self.fade.as_ref().map_or(1.0, |f| self.deck_gain(f.deck));
+        let normalize_target = f32::from(u8::from(self.normalize));
         let mut frames_rendered = 0usize;
+        // Cuadros que ya son del tema nuevo, si se empalma en medio del bloque.
+        let mut frames_of_track = 0usize;
         let mut sum_sq_l = 0.0f32;
         let mut sum_sq_r = 0.0f32;
 
         for frame_idx in 0..frames_requested {
             self.smooth_gain += (target_gain - self.smooth_gain) * 0.012;
             self.play_ramp = (self.play_ramp + ramp_step).min(1.0);
-            let g = self.smooth_gain * self.play_ramp;
+            self.normalize_mix += (normalize_target - self.normalize_mix) * 0.0005;
+            let mix = self.normalize_mix;
+            let level = |gain: f32| 1.0 + (gain - 1.0) * mix;
 
-            let Some((mut raw_l, mut raw_r)) = reader.next() else {
+            let mut frame = reader.next();
+            if frame.is_none() {
+                // Se confirma lo leído: el empalme espera a que la cola quede vacía
+                drop(reader);
+                if self.take_switch() {
+                    eof = shared.decks[self.deck].is_eof();
+                    gain = self.deck_gain(self.deck);
+                    frames_of_track = 0;
+                }
+                reader = shared.decks[self.deck].reader(u64::MAX);
+                frame = reader.next();
+            }
+            let Some((mut raw_l, mut raw_r)) = frame else {
                 write_frame(out, frame_idx, ch, 0.0, 0.0);
                 continue;
             };
+            raw_l *= level(gain);
+            raw_r *= level(gain);
 
             // Equal-power crossfade blend when transitioning between tracks
             if let Some(ref mut fade) = self.fade
@@ -800,17 +894,20 @@ impl RenderState {
                 let angle = progress * std::f32::consts::FRAC_PI_2;
                 let (in_gain, out_gain) = angle.sin_cos();
                 let (ol, or) = tail.as_mut().and_then(|t| t.next()).unwrap_or((0.0, 0.0));
+                let out_gain = out_gain * level(tail_gain);
                 raw_l = raw_l * in_gain + ol * out_gain;
                 raw_r = raw_r * in_gain + or * out_gain;
                 fade.remaining -= 1;
             }
 
-            let (proc_l, proc_r) = self.dsp.process_frame(raw_l, raw_r);
-            let l = proc_l * g;
-            let r = proc_r * g;
-            self.last_l = proc_l * self.smooth_gain;
-            self.last_r = proc_r * self.smooth_gain;
+            let (proc_l, proc_r) = self.eq.process(raw_l, raw_r);
+            shared.scope.write((proc_l + proc_r) * 0.5);
+            self.last_l = soft_limit(proc_l * self.smooth_gain);
+            self.last_r = soft_limit(proc_r * self.smooth_gain);
+            let l = self.last_l * self.play_ramp;
+            let r = self.last_r * self.play_ramp;
             frames_rendered += 1;
+            frames_of_track += 1;
 
             sum_sq_l += l * l;
             sum_sq_r += r * r;
@@ -834,7 +931,7 @@ impl RenderState {
             }
             shared
                 .played_frames_since_anchor
-                .fetch_add(frames_rendered as u64, Ordering::Release);
+                .fetch_add(frames_of_track as u64, Ordering::Release);
             let rms_l = (sum_sq_l / frames_rendered as f32).sqrt().min(1.0);
             let rms_r = (sum_sq_r / frames_rendered as f32).sqrt().min(1.0);
             shared
@@ -848,21 +945,22 @@ impl RenderState {
         }
 
         let change_in_progress = shared.change_in_progress();
-        let cf_secs = u64::from(shared.crossfade_secs.load(Ordering::Relaxed));
-        let rate = u64::from(shared.device_sample_rate.load(Ordering::Relaxed));
+        let lead_secs =
+            f64::from(shared.crossfade_secs.load(Ordering::Relaxed)).max(JOIN_LEAD_SECS);
+        let lead = lead_secs * f64::from(shared.device_sample_rate.load(Ordering::Relaxed));
 
-        // Trigger next track either right at EOF or `crossfade_secs` before EOF when crossfade is enabled!
-        if eof
-            && remaining as u64 <= (cf_secs * rate).max(1)
-            && !self.end_notified
-            && !change_in_progress
-        {
-            self.end_notified = true;
-            if cf_secs == 0 {
-                shared.is_playing.store(false, Ordering::Release);
+        if eof && !change_in_progress {
+            if remaining as f64 <= lead && !self.end_notified {
+                self.end_notified = true;
+                shared.near_end.store(true, Ordering::Release);
+                self.ended_thread.unpark();
             }
-            shared.track_ended.store(true, Ordering::Release);
-            self.ended_thread.unpark();
+            if remaining == 0 {
+                (self.last_l, self.last_r) = (0.0, 0.0);
+                shared.is_playing.store(false, Ordering::Release);
+                shared.finished.store(true, Ordering::Release);
+                self.ended_thread.unpark();
+            }
         }
 
         // Fin natural del tema: no falta música.
@@ -907,205 +1005,66 @@ fn decay_rms(shared: &SharedAudio) {
 }
 
 struct ActiveStream {
-    format: Box<dyn FormatReader>,
-    decoder: Box<dyn symphonia::core::codecs::audio::AudioDecoder>,
-    track_id: u32,
-    src_rate: u32,
-    src_channels: usize,
-    resampler: StereoResampler,
-    decode_scratch: Vec<f32>,
+    file: AudioFile,
+    /// `None` si el archivo ya está a la frecuencia de la salida.
+    resampler: Option<Resampler>,
+    gain: f32,
+    start_secs: f64,
+    end_secs: Option<f64>,
+    /// Cuadros que faltan saltear al principio.
+    skip: u64,
+    /// Cuadros que faltan hasta el final elegido (`None` = hasta que termine el archivo).
+    left: Option<u64>,
 }
 
-struct StereoResampler {
-    src_rate: u32,
-    dst_rate: u32,
-    pos: f64,
-    hist_l: [f32; 4],
-    hist_r: [f32; 4],
-    history_filled: usize,
-}
-
-impl StereoResampler {
-    fn new(src_rate: u32, dst_rate: u32) -> Self {
-        Self {
-            src_rate: src_rate.max(1),
-            dst_rate: dst_rate.max(1),
-            pos: 0.0,
-            hist_l: [0.0; 4],
-            hist_r: [0.0; 4],
-            history_filled: 0,
-        }
+impl ActiveStream {
+    /// Cuenta lo que falta desde `from_secs`. Pasado el final elegido, sigue hasta el del archivo.
+    fn set_position(&mut self, from_secs: f64, rate: u32) {
+        self.left = self
+            .end_secs
+            .filter(|end| *end > from_secs)
+            .map(|end| ((end - from_secs) * f64::from(rate)) as u64);
     }
 
-    fn reset(&mut self) {
-        self.pos = 0.0;
-        self.hist_l = [0.0; 4];
-        self.hist_r = [0.0; 4];
-        self.history_filled = 0;
-    }
-
-    fn push_interleaved(&mut self, interleaved: &[f32], src_channels: usize, out: &mut Vec<f32>) {
-        if src_channels == 0 || interleaved.is_empty() {
-            return;
-        }
-        let frames = interleaved.len() / src_channels;
-
-        if self.src_rate == self.dst_rate {
-            out.reserve(frames * 2);
-            for i in 0..frames {
-                let (l, r) = extract_stereo(interleaved, i, src_channels);
-                out.push(l);
-                out.push(r);
+    /// Agrega un poco más de música a `out`, a la frecuencia `rate`. `false` si ya no queda.
+    fn read(&mut self, rate: u32, out: &mut Vec<f32>) -> bool {
+        let more = if let Some((src_rate, block)) = self.file.next_block() {
+            if self.resampler.as_ref().map_or(rate, Resampler::src_rate) != src_rate {
+                self.resampler = Resampler::new(src_rate, rate);
             }
-            return;
-        }
-
-        let ratio = self.src_rate as f64 / self.dst_rate as f64;
-        let est_out = ((frames as f64 / ratio) as usize + 8) * 2;
-        out.reserve(est_out);
-
-        for i in 0..frames {
-            let (l, r) = extract_stereo(interleaved, i, src_channels);
-            self.hist_l[0] = self.hist_l[1];
-            self.hist_l[1] = self.hist_l[2];
-            self.hist_l[2] = self.hist_l[3];
-            self.hist_l[3] = l;
-
-            self.hist_r[0] = self.hist_r[1];
-            self.hist_r[1] = self.hist_r[2];
-            self.hist_r[2] = self.hist_r[3];
-            self.hist_r[3] = r;
-
-            if self.history_filled < 4 {
-                self.history_filled += 1;
-                if self.history_filled < 4 {
-                    continue;
-                }
+            match &mut self.resampler {
+                Some(resampler) => resampler.push(block, out),
+                None => out.extend_from_slice(block),
             }
-
-            while self.pos < 1.0 {
-                let t = self.pos as f32;
-                out.push(hermite4(
-                    self.hist_l[0],
-                    self.hist_l[1],
-                    self.hist_l[2],
-                    self.hist_l[3],
-                    t,
-                ));
-                out.push(hermite4(
-                    self.hist_r[0],
-                    self.hist_r[1],
-                    self.hist_r[2],
-                    self.hist_r[3],
-                    t,
-                ));
-                self.pos += ratio;
+            true
+        } else {
+            if let Some(resampler) = &mut self.resampler {
+                resampler.finish(out);
             }
-            self.pos -= 1.0;
+            false
+        };
+
+        let skipped = self.skip.min(out.len() as u64 / 2);
+        out.drain(..skipped as usize * 2);
+        self.skip -= skipped;
+        if let Some(left) = &mut self.left {
+            out.truncate((*left as usize).saturating_mul(2));
+            *left -= out.len() as u64 / 2;
+            return more && *left > 0;
         }
+        more
     }
-}
-
-#[inline]
-fn extract_stereo(interleaved: &[f32], frame: usize, channels: usize) -> (f32, f32) {
-    let base = frame * channels;
-    if channels == 1 {
-        let s = interleaved[base];
-        (s, s)
-    } else {
-        (interleaved[base], interleaved[base + 1])
-    }
-}
-
-#[inline]
-fn hermite4(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
-    let c0 = y1;
-    let c1 = 0.5 * (y2 - y0);
-    let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
-    let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
-    ((c3 * t + c2) * t + c1) * t + c0
-}
-
-fn build_codec_registry() -> CodecRegistry {
-    let mut registry = CodecRegistry::new();
-    symphonia::default::register_enabled_codecs(&mut registry);
-    registry.register_audio_decoder_at_tier::<OpusDecoder>(Tier::Fallback);
-    registry
-}
-
-fn open_audio_stream(
-    path: &Path,
-    codecs: &CodecRegistry,
-    device_rate: u32,
-) -> Result<(ActiveStream, f64)> {
-    let file = File::open(path)
-        .with_context(|| format!("No se pudo abrir el archivo de audio: {}", path.display()))?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
-
-    let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(&ext.to_ascii_lowercase());
-    }
-
-    let format_opts = FormatOptions::default().seek_index_fill_period_ms(500);
-    let format = symphonia::default::get_probe()
-        .probe(&hint, mss, format_opts, MetadataOptions::default())
-        .with_context(|| format!("No se pudo reconocer el formato de: {}", path.display()))?;
-
-    let track = format
-        .default_track(TrackType::Audio)
-        .or_else(|| format.first_track(TrackType::Audio))
-        .ok_or_else(|| anyhow::anyhow!("El archivo no contiene pista de audio"))?;
-
-    let track_id = track.id;
-    let duration_secs = match (track.time_base, track.duration) {
-        (Some(tb), Some(dur)) => tb.calc_duration_saturating(dur).as_secs_f64(),
-        _ => 0.0,
-    };
-
-    let codec_params = track
-        .codec_params
-        .as_ref()
-        .and_then(|p| p.audio())
-        .ok_or_else(|| anyhow::anyhow!("No se encontraron parámetros de códec de audio"))?
-        .clone();
-
-    let src_rate = codec_params.sample_rate.unwrap_or(48_000);
-    let src_channels = codec_params
-        .channels
-        .as_ref()
-        .map(|c| c.count())
-        .unwrap_or(2)
-        .max(1);
-
-    let decoder = codecs
-        .make_audio_decoder(&codec_params, &AudioDecoderOptions::default())
-        .context("No se pudo inicializar el decodificador para este formato de audio")?;
-
-    Ok((
-        ActiveStream {
-            format,
-            decoder,
-            track_id,
-            src_rate,
-            src_channels,
-            resampler: StereoResampler::new(src_rate, device_rate),
-            decode_scratch: Vec::with_capacity(8192),
-        },
-        duration_secs,
-    ))
 }
 
 /// Tema o punto nuevo que se está preparando y todavía no suena.
 struct PendingChange {
     fade_frames: u32,
     anchor_ms: u32,
-    new_track: bool,
+    after_current: bool,
 }
 
 struct Decoder {
     shared: Arc<SharedAudio>,
-    codecs: CodecRegistry,
     rate: u32,
     active: Option<ActiveStream>,
     /// Cola donde se escribe ahora.
@@ -1119,13 +1078,14 @@ struct Decoder {
     refilling: bool,
     chunk: Vec<f32>,
     chunk_sent: usize,
+    /// Lo que hay en `chunk` es lo último del tema.
+    finishing: bool,
 }
 
 impl Decoder {
     fn new(shared: Arc<SharedAudio>, rate: u32) -> Self {
         Self {
             shared,
-            codecs: build_codec_registry(),
             rate,
             active: None,
             writing: 0,
@@ -1136,6 +1096,7 @@ impl Decoder {
             refilling: false,
             chunk: Vec::with_capacity(8192),
             chunk_sent: 0,
+            finishing: false,
         }
     }
 
@@ -1182,6 +1143,9 @@ impl Decoder {
                 return Some(Duration::from_millis(10));
             }
         }
+        if std::mem::take(&mut self.finishing) {
+            deck.set_eof();
+        }
         if self.active.is_none() || deck.is_eof() {
             return Some(Duration::from_millis(settle));
         }
@@ -1199,7 +1163,7 @@ impl Decoder {
         if !self.refilling {
             return Some(Duration::from_millis(settle));
         }
-        self.decode_packet();
+        self.decode_block();
         None
     }
 
@@ -1212,7 +1176,7 @@ impl Decoder {
         if let Some(p) = self.pending.take() {
             let sw = DeckSwitch {
                 deck: self.writing,
-                new_track: p.new_track,
+                after_current: p.after_current,
                 fade_frames: p.fade_frames,
                 anchor_ms: p.anchor_ms,
             };
@@ -1226,10 +1190,18 @@ impl Decoder {
         self.retract_published();
         self.writing = 1 - self.front;
         self.shared.decks[self.writing].clear();
-        self.chunk.clear();
-        self.chunk_sent = 0;
+        if let Some(stream) = &self.active {
+            self.shared.deck_gain_bits[self.writing].store(stream.gain.to_bits(), Ordering::Relaxed);
+        }
+        self.drop_chunk();
         self.refilling = true;
         self.pending = Some(change);
+    }
+
+    fn drop_chunk(&mut self) {
+        self.chunk.clear();
+        self.chunk_sent = 0;
+        self.finishing = false;
     }
 
     fn retract_published(&mut self) {
@@ -1244,8 +1216,7 @@ impl Decoder {
         self.retract_published();
         self.pending = None;
         self.active = None;
-        self.chunk.clear();
-        self.chunk_sent = 0;
+        self.drop_chunk();
         for deck in &self.shared.decks {
             deck.clear();
         }
@@ -1254,39 +1225,35 @@ impl Decoder {
 
     fn handle(&mut self, cmd: EngineCommand) -> bool {
         match cmd {
-            EngineCommand::LoadAndPlay {
-                path,
-                codec_label,
-                known_duration,
-                crossfade,
-                seq,
-            } => {
+            EngineCommand::LoadAndPlay { track, fade_secs, after_current, seq } => {
                 self.handled_seq = seq;
-                match open_audio_stream(&path, &self.codecs, self.rate) {
-                    Ok((stream, probed_dur)) => {
-                        let dur = if probed_dur > 0.1 {
-                            probed_dur
-                        } else {
-                            known_duration.max(0.0)
+                match AudioFile::open(&track.path) {
+                    Ok(file) => {
+                        if file.duration_secs > 0.1 {
+                            self.shared
+                                .duration_ms
+                                .store((file.duration_secs * 1000.0) as u64, Ordering::Relaxed);
+                        }
+                        *self.shared.active_codec.lock() = Some(track.label);
+                        let mut stream = ActiveStream {
+                            file,
+                            resampler: None,
+                            gain: track.gain,
+                            start_secs: track.start_secs,
+                            end_secs: track.end_secs,
+                            skip: (track.start_secs * f64::from(self.rate)) as u64,
+                            left: None,
                         };
-                        self.shared
-                            .duration_ms
-                            .store((dur * 1000.0) as u64, Ordering::Relaxed);
-                        *self.shared.active_codec.lock() = Some(codec_label);
+                        stream.set_position(track.start_secs, self.rate);
                         self.active = Some(stream);
-                        let fade_secs = self.shared.crossfade_secs.load(Ordering::Relaxed);
                         self.begin_change(PendingChange {
-                            fade_frames: if crossfade {
-                                u32::from(fade_secs) * self.rate
-                            } else {
-                                0
-                            },
-                            anchor_ms: 0,
-                            new_track: true,
+                            fade_frames: u32::from(fade_secs) * self.rate,
+                            anchor_ms: (track.start_secs * 1000.0) as u32,
+                            after_current,
                         });
                     }
                     Err(e) => {
-                        eprintln!("[play-any decoder] Error al abrir {path:?}: {e:#}");
+                        eprintln!("[play-any audio] Error al abrir {:?}: {e:#}", track.path);
                         self.silence();
                         *self.shared.active_codec.lock() = None;
                         // Si mientras tanto pidieron otro tema, ese decide el estado.
@@ -1304,8 +1271,8 @@ impl Decoder {
             }
             EngineCommand::OutputRateChanged { rate, resume_at } => {
                 self.rate = rate;
-                if let Some(ref mut stream) = self.active {
-                    stream.resampler = StereoResampler::new(stream.src_rate, rate);
+                if let Some(stream) = &mut self.active {
+                    stream.resampler = None;
                 }
                 // Lo ya preparado está a la frecuencia vieja.
                 for deck in &self.shared.decks {
@@ -1323,87 +1290,38 @@ impl Decoder {
             return;
         };
         let dur = self.shared.duration_ms.load(Ordering::Relaxed) as f64 / 1000.0;
-        let clamped = if dur > 0.0 {
-            target_secs.clamp(0.0, (dur - 0.05).max(0.0))
-        } else {
-            target_secs.max(0.0)
-        };
-        let seek_to = SeekTo::Time {
-            time: Time::try_from_secs_f64(clamped).unwrap_or_default(),
-            track_id: Some(stream.track_id),
-        };
-        if let Err(e) = stream.format.seek(SeekMode::Accurate, seek_to) {
-            eprintln!("[play-any seek] Error al buscar a {clamped:.2}s: {e}");
+        let last = if dur > 0.0 { (dur - 0.05).max(0.0) } else { f64::MAX };
+        let clamped = target_secs.min(last).max(stream.start_secs);
+        if let Err(e) = stream.file.seek(clamped) {
+            eprintln!("[play-any audio] Error al buscar a {clamped:.2}s: {e:#}");
             return;
         }
-        stream.decoder.reset();
-        stream.resampler.reset();
-        // Adelantar un tema que todavía no empezó a sonar sigue siendo un tema nuevo.
-        let new_track = self.pending.as_ref().is_some_and(|p| p.new_track);
+        if let Some(resampler) = &mut stream.resampler {
+            resampler.reset();
+        }
+        stream.skip = 0;
+        stream.set_position(clamped, self.rate);
         self.begin_change(PendingChange {
             fade_frames: 0,
             anchor_ms: (clamped * 1000.0) as u32,
-            new_track,
+            after_current: false,
         });
     }
 
-    fn decode_packet(&mut self) {
-        let Some(stream) = self.active.as_mut() else {
+    fn decode_block(&mut self) {
+        let Some(stream) = &mut self.active else {
             return;
         };
-        let deck = &self.shared.decks[self.writing];
-        let packet = match stream.format.next_packet() {
-            Ok(Some(packet)) => packet,
-            Ok(None) => return deck.set_eof(),
-            Err(SymphoniaError::IoError(ref io_err))
-                if io_err.kind() == std::io::ErrorKind::UnexpectedEof =>
-            {
-                return deck.set_eof();
-            }
-            Err(e) => {
-                eprintln!("[play-any demuxer] Error leyendo paquete: {e}");
-                return deck.set_eof();
-            }
-        };
-        if packet.track_id != stream.track_id {
-            return;
-        }
-        match stream.decoder.decode(&packet) {
-            Ok(decoded) => {
-                let actual_rate = decoded.spec().rate();
-                if actual_rate != stream.src_rate && actual_rate > 0 {
-                    stream.src_rate = actual_rate;
-                    stream.resampler = StereoResampler::new(actual_rate, self.rate);
-                }
-                stream.src_channels = decoded.num_planes().max(1);
-
-                stream.decode_scratch.clear();
-                decoded.copy_to_vec_interleaved::<f32>(&mut stream.decode_scratch);
-
-                self.chunk.clear();
-                stream.resampler.push_interleaved(
-                    &stream.decode_scratch,
-                    stream.src_channels,
-                    &mut self.chunk,
-                );
-                self.chunk_sent = deck.push(&self.chunk);
-            }
-            Err(SymphoniaError::DecodeError(_)) => {}
-            Err(SymphoniaError::ResetRequired) => {
-                stream.decoder.reset();
-                stream.resampler.reset();
-            }
-            Err(e) => {
-                eprintln!("[play-any decoder] Error decodificando paquete: {e}");
-                deck.set_eof();
-            }
-        }
+        self.chunk.clear();
+        self.finishing = !stream.read(self.rate, &mut self.chunk);
+        self.chunk_sent = self.shared.decks[self.writing].push(&self.chunk);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     const RATE: u32 = 48_000;
     const BLOCK: usize = 480;
@@ -1465,18 +1383,30 @@ mod tests {
         }
 
         fn load(&mut self, path: &Path, crossfade: bool) {
-            let kind = if crossfade { KIND_CROSSFADE } else { KIND_TRACK };
+            let fade = if crossfade { self.shared.crossfade_secs.load(Ordering::Relaxed) } else { 0 };
+            self.load_track(TrackSource::new(path), fade, false);
+        }
+
+        fn load_track(&mut self, track: TrackSource, fade_secs: u8, after_current: bool) {
+            let kind = if fade_secs > 0 { KIND_CROSSFADE } else { KIND_TRACK };
             let seq = self.shared.new_request(kind);
             self.shared.has_active_track.store(true, Ordering::Release);
             self.shared.is_playing.store(true, Ordering::Release);
             self.shared.set_anchor(0.0);
-            self.decoder.handle(EngineCommand::LoadAndPlay {
-                path: path.to_path_buf(),
-                codec_label: "WAV".into(),
-                known_duration: 0.0,
-                crossfade,
-                seq,
-            });
+            self.decoder.handle(EngineCommand::LoadAndPlay { track, fade_secs, after_current, seq });
+        }
+
+        /// Todo lo que sale hasta que se pide el tema siguiente.
+        fn play_until_near_end(&mut self) -> Vec<f32> {
+            let mut out = Vec::new();
+            for _ in 0..3000 {
+                self.decode();
+                out.extend(self.block());
+                if self.shared.near_end.swap(false, Ordering::AcqRel) {
+                    return out;
+                }
+            }
+            panic!("nunca avisó que terminaba");
         }
 
         fn seek(&mut self, secs: f64) {
@@ -1503,7 +1433,7 @@ mod tests {
 
     #[test]
     fn deck_switch_survives_packing() {
-        let sw = DeckSwitch { deck: 1, new_track: true, fade_frames: 384_000, anchor_ms: 7_654_321 };
+        let sw = DeckSwitch { deck: 1, after_current: true, fade_frames: 384_000, anchor_ms: 7_654_321 };
         assert_eq!(DeckSwitch::unpack(sw.pack()), Some(sw));
         assert_eq!(DeckSwitch::unpack(0), None);
     }
@@ -1606,10 +1536,119 @@ mod tests {
         let mut announced = 0;
         for _ in 0..150 {
             rig.block();
-            announced += u32::from(rig.shared.track_ended.swap(false, Ordering::AcqRel));
+            announced += u32::from(rig.shared.near_end.swap(false, Ordering::AcqRel));
         }
         assert_eq!(announced, 1);
+        assert!(rig.shared.finished.load(Ordering::Acquire));
+        assert!(!rig.shared.is_playing.load(Ordering::Acquire));
         assert_eq!(rig.log.totals().cuts, 0);
+        let _ = std::fs::remove_file(a);
+    }
+
+    #[test]
+    fn songs_join_without_losing_or_adding_a_single_sample() {
+        let (a, b) = (write_wav("join_a", 1.0, 0.5), write_wav("join_b", 1.0, 0.25));
+        let mut rig = Rig::new(0);
+        rig.load(&a, false);
+        let mut heard = rig.play_until_near_end();
+        rig.load_track(TrackSource::new(&b), 0, true);
+        heard.extend(rig.play_until_near_end());
+        for _ in 0..60 {
+            heard.extend(rig.block());
+        }
+        let left: Vec<f32> = heard.as_chunks::<2>().0.iter().map(|f| f[0]).collect();
+        // Los primeros milisegundos son la subida suave al empezar a reproducir
+        let near = |x: f32, level: f32| (x - level).abs() < 0.001;
+        assert!(left[1000..48_000].iter().all(|x| near(*x, 0.5)));
+        assert!(left[48_000..96_000].iter().all(|x| near(*x, 0.25)));
+        assert!(left[96_000..].iter().all(|x| *x == 0.0));
+        assert_eq!(rig.log.totals().cuts, 0);
+        for p in [a, b] {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    #[test]
+    fn position_restarts_when_the_next_song_starts_sounding() {
+        let (a, b) = (write_wav("pos_a", 1.0, 0.5), write_wav("pos_b", 5.0, 0.25));
+        let mut rig = Rig::new(0);
+        rig.load(&a, false);
+        rig.play_until_near_end();
+        rig.load_track(TrackSource::new(&b), 0, true);
+        rig.decode();
+        // Falta medio segundo del primero y suena uno del segundo
+        rig.last_sample(150);
+        let pos = rig.shared.current_position_secs();
+        assert!((pos - 1.0).abs() < 0.03, "{pos}");
+        for p in [a, b] {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    #[test]
+    fn plays_only_the_chosen_part() {
+        let a = write_wav("part", 4.0, 0.5);
+        let mut rig = Rig::new(0);
+        let part = |start_secs, end_secs| TrackSource {
+            start_secs,
+            end_secs: Some(end_secs),
+            ..TrackSource::new(&a)
+        };
+        rig.load_track(part(1.0, 2.0), 0, false);
+        let mut heard = rig.play_until_near_end();
+        for _ in 0..80 {
+            heard.extend(rig.block());
+        }
+        let sounding = heard.as_chunks::<2>().0.iter().filter(|f| f[0] != 0.0).count();
+        assert!(sounding.abs_diff(RATE as usize) < 5, "{sounding}");
+        assert!((rig.shared.current_position_secs() - 2.0).abs() < 0.001);
+
+        // Adelantar más allá del final elegido sigue hasta el del archivo
+        rig.load_track(part(0.0, 2.0), 0, false);
+        rig.seek(3.0);
+        rig.decode();
+        assert!((rig.last_sample(80) - 0.5).abs() < 0.01);
+        let _ = std::fs::remove_file(a);
+    }
+
+    #[test]
+    fn normalization_uses_the_gain_of_each_song() {
+        let (a, b) = (write_wav("gain_a", 1.0, 0.8), write_wav("gain_b", 2.0, 0.2));
+        let with_gain = |path: &Path, gain| TrackSource { gain, ..TrackSource::new(path) };
+        let mut rig = Rig::new(0);
+        rig.shared.dsp_config.lock().loudness_normalize = true;
+        rig.load_track(with_gain(&a, 0.5), 0, false);
+        let heard = rig.play_until_near_end();
+        assert!((heard.last().unwrap() - 0.4).abs() < 0.001);
+        rig.load_track(with_gain(&b, 2.0), 0, true);
+        rig.decode();
+        assert!((rig.last_sample(80) - 0.4).abs() < 0.001);
+
+        // Al apagarla vuelve al nivel original sin un salto
+        {
+            let mut cfg = rig.shared.dsp_config.lock();
+            cfg.loudness_normalize = false;
+            cfg.revision += 1;
+        }
+        let block = rig.block();
+        let step = block.as_chunks::<2>().0.windows(2).map(|w| (w[0][0] - w[1][0]).abs());
+        assert!(step.fold(0.0, f32::max) < 0.001);
+        assert!((rig.last_sample(40) - 0.2).abs() < 0.001);
+        for p in [a, b] {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    #[test]
+    fn peaks_are_limited_only_when_the_volume_leaves_no_room() {
+        let a = write_wav("peaks", 3.0, 0.98);
+        let mut rig = Rig::new(0);
+        rig.load(&a, false);
+        rig.decode();
+        assert!(rig.last_sample(50) < 0.97, "a volumen máximo se redondea");
+        rig.shared.volume_bits.store(0.7f32.to_bits(), Ordering::Relaxed);
+        let exact = 0.98 * 0.7f32.powf(1.85);
+        assert!((rig.last_sample(50) - exact).abs() < 0.0005, "con menos volumen, intacto");
         let _ = std::fs::remove_file(a);
     }
 

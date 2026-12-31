@@ -3,13 +3,14 @@
 //! El hilo de audio solo hace un `try_send` a un canal acotado y ya reservado: no pide memoria,
 //! no espera y no toca el disco. Un hilo aparte lee el canal, agrega el uso de CPU y escribe.
 
+use crate::util::since_epoch;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 const CHANNEL_CAPACITY: usize = 512;
 const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
@@ -139,10 +140,7 @@ impl CutLog {
 }
 
 pub fn unix_ms_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    since_epoch(SystemTime::now()).as_millis() as u64
 }
 
 /// Lo que pasó en un bloque de audio, visto desde el hilo de audio.

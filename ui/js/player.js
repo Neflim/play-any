@@ -1,168 +1,72 @@
 import { Icons, eqBarsHtml } from "./icons.js";
+import { updateAmbientFromCover } from "./colors.js";
+import { syncTransport } from "./controls.js";
 import {
   state,
   getTrack,
   getCurrentTrack,
+  coverHtml,
   mediaUrl,
-  formatTime,
+  trackKey,
   escapeHtml,
   codecClass,
 } from "./state.js";
 
-let lastPlayerTrackKey = "";
-let lastPlayIconState = null;
-let lastRepeatIconState = null;
-let lastVolIconState = null;
-let lastVolPct = -1;
-let lastTimeTotalStr = "";
-let lastTimeCurStr = "";
-let lastSeekVal = -1;
+let lastTrackKey = null;
 let lastRowHighlightKey = "";
 let smoothedPulse = 0;
-let lastAppliedPulse = -1;
+
+/** La portada del panel late con la música, solo si se está viendo. */
+function updateCoverPulse() {
+  const art = document.querySelector("#active-canvas-stage .canvas-center-art");
+  if (!art) return;
+  const pb = state.playback;
+  const visible = !state.bgIdle && !state.miniPlayer && !state.vinylMode;
+  const level = visible && pb.is_playing ? Math.min(1, (pb.rms_left + pb.rms_right) * 1.15) : 0;
+  smoothedPulse = visible ? smoothedPulse + (level - smoothedPulse) * 0.3 : 0;
+  const shown = smoothedPulse.toFixed(2);
+  if (art.style.getPropertyValue("--audio-pulse") !== shown) {
+    art.style.setProperty("--audio-pulse", shown);
+  }
+}
+
+function renderPlayerTrack(track) {
+  const el = (id) => document.getElementById(id);
+  el("player-cover").innerHTML = coverHtml(track?.cover_url);
+  el("player-title").textContent = track?.title ?? "Sin reproducción";
+  el("player-artist").textContent = track?.artist ?? "Elegí una canción para empezar";
+  el("player-artist").dataset.artist = track?.artist ?? "";
+  el("player-badge").className = `codec-badge ${codecClass(track?.codec)}`;
+  el("player-badge").textContent = track?.codec ?? "";
+  el("player-badge").style.display = track ? "inline-flex" : "none";
+  el("player-like").innerHTML = track?.liked ? Icons.heartFilled : Icons.heart;
+  el("player-like").classList.toggle("active", Boolean(track?.liked));
+  for (const id of ["player-like", "player-add-playlist", "player-more"]) {
+    el(id).style.display = track ? "grid" : "none";
+  }
+}
 
 export function updatePlayerBar() {
-  const pb = state.playback;
+  updateCoverPulse();
   const track = getCurrentTrack();
-
-  // Scoped audio-reactive pulse ONLY on the unblurred cover card (never on :root!),
-  // and completely disabled while unfocused/hidden or when a Canvas video is playing.
-  if (!state.bgIdle && state.rightDrawerMode === "canvas" && !state.miniPlayer && !state.vinylMode) {
-    const artEl = document.querySelector("#active-canvas-stage .canvas-center-art");
-    if (artEl) {
-      const rawRms = pb.is_playing ? Math.min(1, (pb.rms_left + pb.rms_right) * 1.15) : 0;
-      smoothedPulse += (rawRms - smoothedPulse) * 0.3;
-      if (Math.abs(smoothedPulse - lastAppliedPulse) >= 0.015) {
-        lastAppliedPulse = smoothedPulse;
-        artEl.style.setProperty("--audio-pulse", smoothedPulse.toFixed(3));
-      }
-    }
-  } else if (lastAppliedPulse !== 0) {
-    lastAppliedPulse = 0;
-    smoothedPulse = 0;
-    const artEl = document.querySelector("#active-canvas-stage .canvas-center-art");
-    if (artEl) artEl.style.setProperty("--audio-pulse", "0");
+  const key = trackKey(track);
+  if (key !== lastTrackKey) {
+    lastTrackKey = key;
+    renderPlayerTrack(track);
+    if (track) updateAmbientFromCover(mediaUrl(track.cover_url));
   }
+  syncTransport("bar");
 
-  const key = track
-    ? `${track.id}|${track.liked}|${track.title}|${track.artist}|${track.cover_url || ""}|${track.quality_badge}`
-    : "NONE";
-
-  if (key !== lastPlayerTrackKey) {
-    lastPlayerTrackKey = key;
-    const coverEl = document.getElementById("player-cover");
-    const titleEl = document.getElementById("player-title");
-    const artistEl = document.getElementById("player-artist");
-    const badgeEl = document.getElementById("player-badge");
-    const likeEl = document.getElementById("player-like");
-    const addPlEl = document.getElementById("player-add-playlist");
-    const moreEl = document.getElementById("player-more");
-
-    if (track) {
-      coverEl.innerHTML = track.cover_url
-        ? `<img src="${mediaUrl(track.cover_url)}" alt="" />`
-        : Icons.music;
-      titleEl.textContent = track.title;
-      artistEl.textContent = track.artist;
-      artistEl.dataset.artist = track.artist;
-      badgeEl.style.display = "inline-flex";
-      badgeEl.className = `codec-badge ${codecClass(track.codec)}`;
-      badgeEl.textContent = track.codec;
-      likeEl.style.display = "grid";
-      likeEl.innerHTML = track.liked ? Icons.heartFilled : Icons.heart;
-      likeEl.classList.toggle("active", track.liked);
-      if (addPlEl) addPlEl.style.display = "grid";
-      if (moreEl) moreEl.style.display = "grid";
-    } else {
-      coverEl.innerHTML = Icons.music;
-      titleEl.textContent = "Sin reproducción";
-      artistEl.textContent = "Elegí una canción para empezar";
-      artistEl.dataset.artist = "";
-      badgeEl.style.display = "none";
-      likeEl.style.display = "none";
-      if (addPlEl) addPlEl.style.display = "none";
-      if (moreEl) moreEl.style.display = "none";
-    }
-  }
-
-  // Transport buttons — ONLY mutate innerHTML when state actually changes!
-  // Replacing SVG innerHTML every 80ms while the mouse button is down causes WebView2 to drop clicks.
-  const playBtn = document.getElementById("btn-play");
-  if (lastPlayIconState !== pb.is_playing) {
-    lastPlayIconState = pb.is_playing;
-    playBtn.innerHTML = pb.is_playing ? Icons.pause : Icons.play;
-  }
-
-  const shuffleBtn = document.getElementById("btn-shuffle");
-  shuffleBtn.classList.toggle("active", Boolean(pb.shuffle));
-
-  const repeatBtn = document.getElementById("btn-repeat");
-  if (lastRepeatIconState !== pb.repeat_mode) {
-    lastRepeatIconState = pb.repeat_mode;
-    repeatBtn.innerHTML = pb.repeat_mode === "one" ? Icons.repeatOne : Icons.repeat;
-    repeatBtn.classList.toggle("active", pb.repeat_mode !== "off");
-    repeatBtn.title =
-      pb.repeat_mode === "one"
-        ? "Repetir canción"
-        : pb.repeat_mode === "all"
-          ? "Repetir cola"
-          : "Repetir desactivado";
-  }
-
-  // Volume & mute icon
-  const muteBtn = document.getElementById("btn-mute");
-  const vol = pb.muted ? 0 : pb.volume;
-  const volState = vol <= 0.001 ? "mute" : vol < 0.45 ? "low" : "high";
-  if (lastVolIconState !== volState) {
-    lastVolIconState = volState;
-    muteBtn.innerHTML =
-      volState === "mute" ? Icons.volumeMute : volState === "low" ? Icons.volumeLow : Icons.volumeHigh;
-  }
-
-  const volSlider = document.getElementById("volume-slider");
-  if (document.activeElement !== volSlider) {
-    const volPct = Math.round((pb.muted ? 0 : pb.volume) * 100);
-    if (volPct !== lastVolPct) {
-      lastVolPct = volPct;
-      volSlider.value = String(volPct);
-      volSlider.style.setProperty("--pct", `${volPct}%`);
-    }
-  }
-
-  // Seek bar & timestamps (only mutate DOM when displayed second or slider permille changes!)
-  const dur = pb.duration_secs > 0 ? pb.duration_secs : track?.duration_secs || 0;
-  const pos = pb.position_secs || 0;
-  const durStr = formatTime(dur);
-  if (durStr !== lastTimeTotalStr) {
-    lastTimeTotalStr = durStr;
-    document.getElementById("time-total").textContent = durStr;
-  }
-
-  if (!state.isSeeking) {
-    const curStr = formatTime(pos);
-    if (curStr !== lastTimeCurStr) {
-      lastTimeCurStr = curStr;
-      document.getElementById("time-current").textContent = curStr;
-    }
-    const ratio = dur > 0 ? Math.min(1, Math.max(0, pos / dur)) : 0;
-    const val = Math.round(ratio * 1000);
-    if (val !== lastSeekVal) {
-      lastSeekVal = val;
-      const seekEl = document.getElementById("seek-slider");
-      seekEl.value = String(val);
-      seekEl.style.setProperty("--pct", `${(ratio * 100).toFixed(1)}%`);
-    }
-  }
-
-  // Only scan track rows when active track or playing state actually changed!
-  const rowKey = `${pb.track_id || ""}|${pb.is_playing ? 1 : 0}`;
+  // Las filas solo se recorren si cambió la canción o si se pausó
+  const { track_id, is_playing } = state.playback;
+  const rowKey = `${track_id || ""}|${is_playing}`;
   if (rowKey !== lastRowHighlightKey) {
     lastRowHighlightKey = rowKey;
     syncActiveRowHighlights();
   }
 }
 
-export function syncActiveRowHighlights() {
+function syncActiveRowHighlights() {
   const activeId = state.playback.track_id;
   const playing = state.playback.is_playing;
 
@@ -225,7 +129,7 @@ export function renderQueuePanel(container, callbacks) {
         <div class="info-card-title"><span>Sonando ahora</span></div>
         <div class="queue-item current" data-queue-track-id="${currentTrack.id}">
           <div class="track-thumb">
-            ${currentTrack.cover_url ? `<img src="${mediaUrl(currentTrack.cover_url)}" alt="" />` : Icons.music}
+            ${coverHtml(currentTrack.cover_url)}
           </div>
           <div class="tile-meta" style="flex:1;">
             <div class="tile-title">${escapeHtml(currentTrack.title)}</div>
@@ -254,7 +158,7 @@ export function renderQueuePanel(container, callbacks) {
                   ({ idx, track }) => `
             <div class="queue-item" draggable="true" data-queue-idx="${idx}" data-queue-play-id="${track.id}" data-queue-track-id="${track.id}">
               <div class="track-thumb" style="width:36px;height:36px;">
-                ${track.cover_url ? `<img src="${mediaUrl(track.cover_url)}" alt="" />` : Icons.music}
+                ${coverHtml(track.cover_url)}
               </div>
               <div class="tile-meta" style="flex:1;">
                 <div class="tile-title">${escapeHtml(track.title)}</div>
@@ -341,14 +245,6 @@ export function renderQueuePanel(container, callbacks) {
 }
 
 export function invalidatePlayerCache() {
-  lastPlayerTrackKey = "";
-  lastPlayIconState = null;
-  lastRepeatIconState = null;
-  lastVolIconState = null;
-  lastVolPct = -1;
-  lastTimeTotalStr = "";
-  lastTimeCurStr = "";
-  lastSeekVal = -1;
+  lastTrackKey = null;
   lastRowHighlightKey = "";
-  lastAppliedPulse = -1;
 }

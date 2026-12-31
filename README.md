@@ -1,12 +1,12 @@
-# Play Any v1.0.9
+# Play Any v2.0.0
 
 Reproductor de música nativo para **Opus** y **FLAC** en **Windows PC** (Rust + Tauri v2) y **Android** (Kotlin + Jetpack Compose + Media3), diseñado para integrarse con [Download Any](https://github.com/Leaandroo/download-any) y controles multimedia de Windows (SMTC / Mezcladora).
 
-## Descargas oficiales (v1.0.9)
+## Descargas oficiales (v2.0.0)
 
 Desde [GitHub Releases](https://github.com/Neflim/play-any/releases/latest):
 
-- **Windows (Instalador oficial):** `Play-Any-1.0.9-Setup.exe` — instalador en español con Menú Inicio, acceso directo en Escritorio y desinstalador limpio (sin UAC).
+- **Windows (Instalador oficial):** `Play-Any-2.0.0-Setup.exe` — instalador en español con Menú Inicio, acceso directo en Escritorio y desinstalador limpio (sin UAC).
 - **Windows (Portable):** `play-any.exe` — ejecutable único sin instalación (~7,9 MB).
 - **Android:** `play-any-android.apk` — APK firmado permanentemente (~2,0 MB) con actualización automática en 1 toque desde la app.
 
@@ -25,7 +25,13 @@ Desde [GitHub Releases](https://github.com/Neflim/play-any/releases/latest):
   - Combinables al instante con **8 paletas** (*Spotify Verde, Apple Coral, Tidal OLED Cian, Ámbar Analógico, Amatista Synth, Rosa Sakura, Azul Zafiro* y **Camaleón**).
 - **Motor de audio nativo en Rust puro** (`symphonia 0.6` + `symphonia-opus` + `cpal`):
   - **Opus** (48 kHz sin remuestreo) y **FLAC** (16/24-bit Hi-Res), además de M4A, MP3, WAV y OGG.
-  - **Ecualizador gráfico de 10 bandas** con 6 presets + limitador suave, **normalización opcional**, **crossfade equal-power** y controles multimedia de Windows (`souvlaki`, compatible con **Mezcladora**).
+  - **Volumen parejo entre canciones**: mide cada tema una vez (EBU R128) y le aplica una ganancia fija, sin alterar su dinámica.
+  - **Ecualizador gráfico de 10 bandas** con 6 presets: baja el nivel general lo mismo que suben las bandas, así no distorsiona. En *Plano* no toca el sonido.
+  - **Transiciones sin pausas**: los temas van pegados muestra a muestra o con **crossfade**, y se saltean los silencios de las puntas.
+  - Conversión de frecuencia por **filtro sinc** (error por debajo de -95 dB) para archivos que no son de 48 kHz.
+  - Controles multimedia de Windows (`souvlaki`, compatible con **Mezcladora**).
+- **Letras sincronizadas**: del archivo `.lrc`, de la etiqueta de la canción o de [LRCLIB](https://lrclib.net) (se puede apagar en *Configuración*). Clic en un renglón para ir a ese momento.
+- **Visualizador de espectro** en los modos Cine y Vinilo.
 - **Personalización, Canvas y Escritorio**:
   - Portadas personalizadas para Playlists, Artistas y Canciones + collage 2×2 automático, selección múltiple (`Ctrl+Clic` / `Shift+Clic`), Drag & Drop y sugerencias de recientes.
   - **Canvas en loop (10s+)** con Modo Cine (`F`) y Estudio de Canvas vía `ffmpeg` de Download Any, **exportación de los videos para el celu**, **Mini-reproductor flotante** (`Ctrl+M`), **Discord Rich Presence**, **Descarga rápida de canciones y playlists completas** y **Actualizador en 1 clic**.
@@ -46,6 +52,7 @@ Desde [GitHub Releases](https://github.com/Neflim/play-any/releases/latest):
 | `V` | Modo Vinilo Retro (pantalla completa giratoria) |
 | `F` | Modo Cine (Canvas pantalla completa) |
 | `L` | Me gusta |
+| `T` | Mostrar u ocultar la letra en los modos Cine y Vinilo |
 | `M` | Silenciar |
 | `/` | Buscar |
 | `Ctrl+Clic` / `Shift+Clic` | Selección múltiple de canciones |
@@ -58,7 +65,7 @@ Desde [GitHub Releases](https://github.com/Neflim/play-any/releases/latest):
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo build --release
-makensis /INPUTCHARSET UTF8 /DAPP_VERSION=1.0.0 installer\play-any.nsi
+makensis /INPUTCHARSET UTF8 /DAPP_VERSION=2.0.0 installer\play-any.nsi
 ```
 
 ### Android APK

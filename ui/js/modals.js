@@ -1,9 +1,12 @@
+import { bindTransport, syncTransport } from "./controls.js";
 import { Icons } from "./icons.js";
 import {
   state,
+  plural,
   getCurrentTrack,
+  coverHtml,
   mediaUrl,
-  formatTime,
+  trackKey,
   escapeHtml,
   codecClass,
   progressWidth,
@@ -34,7 +37,7 @@ export function renderEqModal(callbacks) {
     <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
       <div>
         <div style="font-size:14px;font-weight:800;">Ecualizador gráfico de 10 bandas</div>
-        <div style="font-size:12px;color:var(--text-secondary);">Procesado en tiempo real en Rust con limitador suave anti-distorsión.</div>
+        <div style="font-size:12px;color:var(--text-secondary);">Para no distorsionar, baja el nivel general lo mismo que suban las bandas. En Plano no toca el sonido.</div>
       </div>
       <button id="eq-enable-switch" class="switch ${cfg.eq_enabled ? "on" : ""}" role="switch"></button>
     </div>
@@ -74,19 +77,25 @@ export function renderEqModal(callbacks) {
         .join("")}
     </div>
 
-    <div class="toggle-row">
-      <div>
-        <div style="font-size:13.5px;font-weight:700;">Normalización de volumen (estilo ReplayGain)</div>
-        <div style="font-size:12px;color:var(--text-secondary);">Iguala automáticamente el volumen entre temas fuertes de YouTube y archivos FLAC dinámicos.</div>
-      </div>
-      <button id="eq-normalize-switch" class="switch ${cfg.loudness_normalize ? "on" : ""}" role="switch"></button>
-    </div>
+    ${toggleRow({
+      id: "eq-normalize-switch",
+      on: cfg.loudness_normalize,
+      title: "Volumen parejo entre canciones",
+      desc: "Mide cada canción una vez y le aplica un volumen fijo. No altera los momentos suaves y fuertes del tema.",
+    })}
+
+    ${toggleRow({
+      id: "eq-silence-switch",
+      on: cfg.skip_silence,
+      title: "Saltear silencios",
+      desc: "Quita el silencio del principio y del final, para que un tema siga al otro. Vale desde la próxima canción.",
+    })}
 
     <div class="toggle-row" style="flex-direction:column;align-items:stretch;gap:8px;">
       <div style="display:flex;justify-content:space-between;align-items:center;">
         <div>
           <div style="font-size:13.5px;font-weight:700;">Crossfade entre canciones</div>
-          <div style="font-size:12px;color:var(--text-secondary);">Mezcla suave al pasar al siguiente tema de la cola.</div>
+          <div style="font-size:12px;color:var(--text-secondary);">Mezcla el final de un tema con el principio del otro. Desactivado, van pegados sin pausa.</div>
         </div>
         <span id="eq-crossfade-lbl" style="font-size:13px;font-weight:800;color:var(--accent);">
           ${cfg.crossfade_secs > 0 ? `${cfg.crossfade_secs} s` : "Desactivado"}
@@ -111,6 +120,10 @@ export function renderEqModal(callbacks) {
 
   body.querySelector("#eq-normalize-switch")?.addEventListener("click", () => {
     callbacks.saveAudioDsp({ loudness_normalize: !state.config.loudness_normalize });
+  });
+
+  body.querySelector("#eq-silence-switch")?.addEventListener("click", () => {
+    callbacks.saveAudioDsp({ skip_silence: !state.config.skip_silence });
   });
 
   body.querySelectorAll("[data-eq-preset]").forEach((btn) => {
@@ -255,7 +268,7 @@ function renderMultiAddModal(callbacks, preserveScroll = false) {
                 <div class="picker-row ${checked ? "checked" : ""}" data-mp-track="${t.id}">
                   <span class="select-check ${checked ? "checked" : ""}">${checked ? Icons.check : ""}</span>
                   <div class="track-thumb" style="width:36px;height:36px;">
-                    ${t.cover_url ? `<img src="${mediaUrl(t.cover_url)}" alt="" />` : Icons.music}
+                    ${coverHtml(t.cover_url)}
                   </div>
                   <div class="track-text" style="flex:1;">
                     <div class="track-title" style="font-size:13px;">${escapeHtml(t.title)}</div>
@@ -363,7 +376,7 @@ const dlModalState = {
 let inspectTimer = 0;
 
 /** "none" | "both" (una canción dentro de una playlist) | "only" (el enlace es la playlist entera) */
-export function playlistKind(raw) {
+function playlistKind(raw) {
   let u;
   try {
     u = new URL(String(raw).trim());
@@ -437,8 +450,6 @@ function onDownloadUrlChanged(callbacks) {
     inspectTimer = setTimeout(() => loadPlaylistInfo(callbacks), 500);
   }
 }
-
-const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 const ownedCount = (info) => info?.entries.filter((e) => e.already_in_library).length || 0;
 
@@ -647,25 +658,17 @@ export function renderQuickDownloadModal(callbacks) {
 }
 
 // ======================= Floating Mini-Player Renderer =======================
-let lastMiniTrackKey = "";
-let lastMiniPlayState = null;
-let lastMiniVolState = null;
+let lastMiniTrackKey = null;
 
 export function renderMiniPlayer(callbacks) {
   const shell = document.getElementById("mini-player-shell");
   if (!shell || !state.miniPlayer) return;
 
   const track = getCurrentTrack();
-  const pb = state.playback;
-  const key = track
-    ? `${track.id}|${track.liked}|${track.cover_url || ""}|${track.canvas_url || ""}|${track.title}|${track.artist}`
-    : "EMPTY";
-
+  const key = trackKey(track);
   if (key !== lastMiniTrackKey) {
     lastMiniTrackKey = key;
-    lastMiniPlayState = null;
-    lastMiniVolState = null;
-    const coverSrc = track?.cover_url ? mediaUrl(track.cover_url) : null;
+    const coverSrc = mediaUrl(track?.cover_url);
     // Use static cover art for the blurred Mini-Player backdrop (0% GPU video decode overhead)
     const bgHtml = coverSrc
       ? `<img class="mini-bg-media" src="${coverSrc}" alt="" />`
@@ -675,7 +678,7 @@ export function renderMiniPlayer(callbacks) {
       ${bgHtml}
       <div class="mini-top">
         <div class="mini-cover">
-          ${coverSrc ? `<img src="${coverSrc}" alt="" />` : Icons.music}
+          ${coverHtml(track?.cover_url)}
         </div>
         <div class="mini-meta">
           <div class="mini-title">${escapeHtml(track ? track.title : "Sin reproducción")}</div>
@@ -688,9 +691,9 @@ export function renderMiniPlayer(callbacks) {
       </div>
 
       <div class="mini-progress-row">
-        <span id="mini-cur" class="time-label" style="min-width:30px;">0:00</span>
+        <span id="mini-time-cur" class="time-label" style="min-width:30px;">0:00</span>
         <input id="mini-seek" class="range-slider" type="range" min="0" max="1000" value="0" />
-        <span id="mini-dur" class="time-label right" style="min-width:30px;">0:00</span>
+        <span id="mini-time-dur" class="time-label right" style="min-width:30px;">0:00</span>
       </div>
 
       <div class="mini-controls-row">
@@ -699,67 +702,22 @@ export function renderMiniPlayer(callbacks) {
         </button>
         <div class="transport-row" style="gap:12px;">
           <button id="mini-prev" class="ctrl-btn" title="Anterior">${Icons.prev}</button>
-          <button id="mini-play" class="play-btn" title="Reproducir / Pausar">${pb.is_playing ? Icons.pause : Icons.play}</button>
+          <button id="mini-play" class="play-btn" title="Reproducir / Pausar"></button>
           <button id="mini-next" class="ctrl-btn" title="Siguiente">${Icons.next}</button>
         </div>
-        <button id="mini-mute" class="ctrl-btn" title="Silenciar">${pb.muted ? Icons.volumeMute : Icons.volumeHigh}</button>
+        <button id="mini-mute" class="ctrl-btn" title="Silenciar (M)"></button>
       </div>
     `;
 
     shell.querySelector("#mini-expand-btn")?.addEventListener("click", () => callbacks.toggleMiniPlayer(false));
-    shell.querySelector("#mini-play")?.addEventListener("click", () => callbacks.togglePlayPause());
-    shell.querySelector("#mini-prev")?.addEventListener("click", () => callbacks.prevTrack());
-    shell.querySelector("#mini-next")?.addEventListener("click", () => callbacks.nextTrack());
+    bindTransport("mini", callbacks);
     shell.querySelector("#mini-like")?.addEventListener("click", () => {
       if (track) callbacks.toggleLike(track.id);
     });
-    shell.querySelector("#mini-mute")?.addEventListener("click", () => callbacks.toggleMute());
-
-    const seekEl = shell.querySelector("#mini-seek");
-    seekEl?.addEventListener("change", () => {
-      const dur = state.playback.duration_secs || track?.duration_secs || 0;
-      callbacks.seekTo((Number(seekEl.value) / 1000) * dur);
-    });
   }
-
-  // Only update play & mute icons when state changes (never drop clicks!)
-  const playBtn = shell.querySelector("#mini-play");
-  if (playBtn && lastMiniPlayState !== pb.is_playing) {
-    lastMiniPlayState = pb.is_playing;
-    playBtn.innerHTML = pb.is_playing ? Icons.pause : Icons.play;
-  }
-
-  const muteBtn = shell.querySelector("#mini-mute");
-  const vol = pb.muted ? 0 : pb.volume;
-  const volState = vol <= 0.001 ? "mute" : vol < 0.45 ? "low" : "high";
-  if (muteBtn && lastMiniVolState !== volState) {
-    lastMiniVolState = volState;
-    muteBtn.innerHTML =
-      volState === "mute"
-        ? Icons.volumeMute
-        : volState === "low"
-          ? Icons.volumeLow
-          : Icons.volumeHigh;
-    muteBtn.classList.toggle("active", volState === "mute");
-    muteBtn.title = volState === "mute" ? "Activar sonido (M)" : "Silenciar (M)";
-  }
-
-  const dur = pb.duration_secs > 0 ? pb.duration_secs : track?.duration_secs || 0;
-  const pos = pb.position_secs || 0;
-  const curEl = shell.querySelector("#mini-cur");
-  const durEl = shell.querySelector("#mini-dur");
-  const seekEl = shell.querySelector("#mini-seek");
-  if (curEl) curEl.textContent = formatTime(pos);
-  if (durEl) durEl.textContent = formatTime(dur);
-  if (seekEl && dur > 0) {
-    const val = Math.round((pos / dur) * 1000);
-    seekEl.value = String(val);
-    seekEl.style.setProperty("--pct", `${(val / 10).toFixed(2)}%`);
-  }
+  syncTransport("mini");
 }
 
 export function invalidateMiniCache() {
-  lastMiniTrackKey = "";
-  lastMiniPlayState = null;
-  lastMiniVolState = null;
+  lastMiniTrackKey = null;
 }

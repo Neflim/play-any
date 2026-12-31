@@ -40,6 +40,10 @@ pub struct AppConfig {
     pub eq_bands: [f32; 10],
     pub loudness_normalize: bool,
     pub crossfade_secs: u8,
+    /// Saltea el silencio del principio y del final de cada canción.
+    pub skip_silence: bool,
+    /// Busca en LRCLIB las letras que no están en la computadora.
+    pub online_lyrics: bool,
     pub minimize_to_tray: bool,
     pub discord_rpc_enabled: bool,
 }
@@ -83,10 +87,21 @@ impl Default for AppConfig {
             eq_bands: [0.0; 10],
             loudness_normalize: false,
             crossfade_secs: 0,
+            skip_silence: true,
+            online_lyrics: true,
             minimize_to_tray: false,
             discord_rpc_enabled: true,
         }
     }
+}
+
+/// Dos rutas que apuntan a la misma carpeta dan el mismo texto.
+fn dir_key(dir: &str) -> String {
+    dir.trim().replace('/', "\\").trim_end_matches('\\').to_lowercase()
+}
+
+pub fn same_dir(a: &str, b: &str) -> bool {
+    dir_key(a) == dir_key(b)
 }
 
 pub fn push_unique_dir(list: &mut Vec<String>, dir: &str) {
@@ -94,18 +109,7 @@ pub fn push_unique_dir(list: &mut Vec<String>, dir: &str) {
     if trimmed.is_empty() {
         return;
     }
-    let norm = trimmed
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_lowercase();
-    let exists = list.iter().any(|existing| {
-        existing
-            .replace('/', "\\")
-            .trim_end_matches('\\')
-            .to_lowercase()
-            == norm
-    });
-    if !exists {
+    if !list.iter().any(|existing| same_dir(existing, trimmed)) {
         list.push(trimmed.to_string());
     }
 }
@@ -219,7 +223,7 @@ impl AppConfig {
             cfg.ui_palette = "emerald".to_string();
         }
         cfg.volume = cfg.volume.clamp(0.0, 1.0);
-        cfg.crossfade_secs = cfg.crossfade_secs.min(8);
+        cfg.crossfade_secs = cfg.crossfade_secs.min(crate::audio::engine::MAX_CROSSFADE_SECS);
         for b in &mut cfg.eq_bands {
             *b = b.clamp(-12.0, 12.0);
         }
@@ -227,20 +231,14 @@ impl AppConfig {
     }
 
     pub fn save(&self) {
-        let path = Self::config_path();
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(path, json);
-        }
+        crate::util::save_json(&Self::config_path(), self);
     }
 }
 
 pub fn is_download_any_running() -> bool {
     #[cfg(windows)]
     {
-        let out = crate::process::hidden_command("tasklist")
+        let out = crate::util::hidden_command("tasklist")
             .args(["/FI", "IMAGENAME eq download_any.exe", "/NH"])
             .stdin(std::process::Stdio::null())
             .output();
@@ -316,7 +314,7 @@ fn find_in_download_any_runtime_or_path(exe_name: &str) -> Option<PathBuf> {
     if let Some(local_data) = dirs::data_local_dir() {
         let runtime_dir = local_data.join("download-any").join("runtime");
         if runtime_dir.is_dir() {
-            let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = WalkDir::new(&runtime_dir)
+            let mut candidates: Vec<(u64, PathBuf)> = WalkDir::new(&runtime_dir)
                 .max_depth(4)
                 .into_iter()
                 .filter_map(|e| e.ok())
@@ -327,12 +325,8 @@ fn find_in_download_any_runtime_or_path(exe_name: &str) -> Option<PathBuf> {
                             .is_some_and(|n| n.eq_ignore_ascii_case(exe_name))
                 })
                 .map(|e| {
-                    let mtime = e
-                        .metadata()
-                        .ok()
-                        .and_then(|m| m.modified().ok())
-                        .unwrap_or(std::time::UNIX_EPOCH);
-                    (mtime, e.into_path())
+                    let path = e.into_path();
+                    (crate::util::modified_secs(&path), path)
                 })
                 .collect();
             candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
@@ -342,15 +336,13 @@ fn find_in_download_any_runtime_or_path(exe_name: &str) -> Option<PathBuf> {
         }
     }
 
-    if let Some(paths) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&paths) {
-            let candidate = dir.join(exe_name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
+    find_in_path(exe_name)
+}
+
+fn find_in_path(exe_name: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|dir| dir.join(exe_name))
+        .find(|candidate| candidate.is_file())
 }
 
 pub fn find_ffmpeg_binary() -> Option<PathBuf> {
@@ -366,24 +358,7 @@ pub fn find_qjs_binary() -> Option<PathBuf> {
 }
 
 pub fn find_ffprobe_binary(ffmpeg_path: &Path) -> Option<PathBuf> {
-    let exe_name = if cfg!(windows) {
-        "ffprobe.exe"
-    } else {
-        "ffprobe"
-    };
-    if let Some(parent) = ffmpeg_path.parent() {
-        let sibling = parent.join(exe_name);
-        if sibling.is_file() {
-            return Some(sibling);
-        }
-    }
-    if let Some(paths) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&paths) {
-            let candidate = dir.join(exe_name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
+    let exe_name = if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" };
+    let sibling = ffmpeg_path.with_file_name(exe_name);
+    if sibling.is_file() { Some(sibling) } else { find_in_path(exe_name) }
 }

@@ -60,7 +60,7 @@ impl Deck {
         let used = write - self.read.load(Ordering::Acquire);
         let frames = (interleaved.len() / 2).min(self.slots.len() - used as usize);
         let mut idx = (write % self.slots.len() as u64) as usize;
-        for f in interleaved.chunks_exact(2).take(frames) {
+        for f in interleaved.as_chunks::<2>().0.iter().take(frames) {
             let packed = (u64::from(f[0].to_bits()) << 32) | u64::from(f[1].to_bits());
             self.slots[idx].store(packed, Ordering::Relaxed);
             idx += 1;

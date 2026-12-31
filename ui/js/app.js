@@ -1,10 +1,13 @@
+import { invoke, listen } from "./backend.js";
+import { bindTransport } from "./controls.js";
 import { Icons } from "./icons.js";
+import { forgetLyrics, syncLyrics } from "./lyrics.js";
 import {
   state,
   setLibrary,
+  setPlayback,
   getTrack,
   getCurrentTrack,
-  formatTime,
   formatBytes,
   escapeHtml,
   navigate,
@@ -15,7 +18,6 @@ import {
 } from "./state.js";
 import { renderMainView, playlistArtworkHtml } from "./views.js";
 import {
-  updateAmbientFromCover,
   renderNowPlayingCanvas,
   renderCinemaOverlay,
   openCanvasStudioModal,
@@ -44,19 +46,11 @@ import {
   syncVinylPowerState,
 } from "./vinyl.js";
 import {
+  UI_LAYOUTS,
+  UI_PALETTES,
   openAppearanceModal,
   renderAppearanceModal,
 } from "./appearance.js";
-
-const tauriCore = window.__TAURI__?.core;
-const tauriEvent = window.__TAURI__?.event;
-
-async function invoke(cmd, args = {}) {
-  if (!tauriCore) {
-    throw new Error("Tauri runtime no disponible");
-  }
-  return tauriCore.invoke(cmd, args);
-}
 
 // ======================= Toasts =======================
 function toast(message, kind = "ok") {
@@ -89,18 +83,15 @@ function mountStaticIcons() {
   document.getElementById("btn-add-folder").innerHTML = `${Icons.folder}<span>+ Carpeta</span>`;
   document.getElementById("btn-rescan").innerHTML = Icons.refresh;
   document.getElementById("btn-close-right").innerHTML = Icons.close;
-  document.getElementById("btn-shuffle").innerHTML = Icons.shuffle;
-  document.getElementById("btn-prev").innerHTML = Icons.prev;
-  document.getElementById("btn-play").innerHTML = Icons.play;
-  document.getElementById("btn-next").innerHTML = Icons.next;
-  document.getElementById("btn-repeat").innerHTML = Icons.repeat;
+  document.getElementById("bar-shuffle").innerHTML = Icons.shuffle;
+  document.getElementById("bar-prev").innerHTML = Icons.prev;
+  document.getElementById("bar-next").innerHTML = Icons.next;
   document.getElementById("btn-eq").innerHTML = Icons.sliders;
   document.getElementById("btn-vinyl").innerHTML = Icons.album;
   document.getElementById("btn-toggle-canvas").innerHTML = Icons.canvas;
   document.getElementById("btn-toggle-queue").innerHTML = Icons.queue;
   document.getElementById("btn-mini-player").innerHTML = Icons.miniPlayer;
   document.getElementById("btn-cinema").innerHTML = Icons.expand;
-  document.getElementById("btn-mute").innerHTML = Icons.volumeHigh;
   document.getElementById("player-add-playlist").innerHTML = Icons.plus;
   document.getElementById("player-more").innerHTML = Icons.more;
   document.getElementById("drop-overlay-icon").innerHTML = Icons.canvas;
@@ -109,28 +100,10 @@ function mountStaticIcons() {
   });
 }
 
-const VALID_LAYOUTS = [
-  "spotify",
-  "apple-top",
-  "dock-floating",
-  "studio-deck",
-  "canvas-cinema",
-  "vinyl-retro",
-];
-const VALID_PALETTES = [
-  "emerald",
-  "crimson",
-  "oled-cyan",
-  "amber-vinyl",
-  "violet-neon",
-  "rose-gold",
-  "ocean-blue",
-  "adaptive",
-];
-
 function applyAppearance(layoutName, paletteName) {
-  const layout = VALID_LAYOUTS.includes(layoutName) ? layoutName : "spotify";
-  const palette = VALID_PALETTES.includes(paletteName) ? paletteName : "emerald";
+  const known = (list, id, fallback) => (list.some((item) => item.id === id) ? id : fallback);
+  const layout = known(UI_LAYOUTS, layoutName, "spotify");
+  const palette = known(UI_PALETTES, paletteName, "emerald");
   document.documentElement.setAttribute("data-layout", layout);
   document.documentElement.setAttribute("data-palette", palette);
 }
@@ -291,7 +264,7 @@ function renderSelectionBar() {
     for (const id of listEl.dataset.trackQueue.split(",").filter(Boolean)) {
       state.selectedTrackIds.add(id);
     }
-    renderMainView(document.getElementById("main-scroll"), callbacks);
+    renderMain();
     renderSelectionBar();
   });
 
@@ -303,7 +276,7 @@ function renderSelectionBar() {
 
   bar.querySelector("#sel-add-queue")?.addEventListener("click", async () => {
     const ids = [...state.selectedTrackIds];
-    state.playback = await invoke("add_tracks_to_queue", { trackIds: ids });
+    setPlayback(await invoke("add_tracks_to_queue", { trackIds: ids }));
     clearSelection();
     toast(`${ids.length} canciones añadidas a la cola`);
     if (state.rightDrawerMode === "queue") renderRightPanel();
@@ -332,21 +305,59 @@ function clearSelection() {
   state.selectedTrackIds.clear();
   state.lastSelectedId = null;
   renderSelectionBar();
-  renderMainView(document.getElementById("main-scroll"), callbacks);
+  renderMain();
+}
+
+const renderMain = () => renderMainView(document.getElementById("main-scroll"), callbacks);
+const renderCinema = () => renderCinemaOverlay(document.getElementById("cinema-overlay"), callbacks);
+const renderVinyl = () => renderVinylOverlay(document.getElementById("vinyl-overlay"), callbacks);
+
+function refreshSettings() {
+  if (state.view.type === "settings") renderMain();
+}
+
+/** Muestra la biblioteca que devolvió la parte nativa después de un cambio. */
+function showLibrary(snapshot) {
+  setLibrary(snapshot);
+  invalidateTrackViews();
+  renderAll(true);
+}
+
+/** Pide un cambio, muestra cómo quedó todo y avisa. Devuelve si se hizo. */
+async function changeLibrary(command, args, message) {
+  try {
+    const snapshot = await invoke(command, args);
+    // Se cerró la ventana de elegir archivo sin elegir nada
+    if (!snapshot) return false;
+    showLibrary(snapshot);
+    toast(typeof message === "function" ? message(snapshot) : message);
+    return true;
+  } catch (e) {
+    toast(`No se pudo: ${e}`, "err");
+    return false;
+  }
 }
 
 function renderAll(forceCanvas = false) {
   renderSidebar();
-  renderMainView(document.getElementById("main-scroll"), callbacks);
+  renderMain();
   renderSelectionBar();
   updatePlayerBar();
   renderRightPanel(forceCanvas);
-  renderCinemaOverlay(document.getElementById("cinema-overlay"), callbacks);
-  renderVinylOverlay(document.getElementById("vinyl-overlay"), callbacks);
+  renderCinema();
+  renderVinyl();
   if (state.miniPlayer) renderMiniPlayer(callbacks);
 }
 
 // ======================= Context Menus (Single & Batch Playlist Picker) =======================
+/** Abre el menú en ese punto, sin que se salga de la ventana. */
+function openMenuAt(menu, x, y) {
+  menu.classList.add("open");
+  const { width, height } = menu.getBoundingClientRect();
+  menu.style.left = `${Math.min(Math.max(8, x), window.innerWidth - width - 10)}px`;
+  menu.style.top = `${Math.min(Math.max(8, y), window.innerHeight - height - 10)}px`;
+}
+
 function closeContextMenu() {
   document.getElementById("context-menu").classList.remove("open");
 }
@@ -381,12 +392,7 @@ function openPlaylistPickerMenu(trackIdOrIds, x, y) {
     </button>
   `;
 
-  menu.classList.add("open");
-  const rect = menu.getBoundingClientRect();
-  const left = Math.min(Math.max(8, x), window.innerWidth - rect.width - 10);
-  const top = Math.min(Math.max(8, y), window.innerHeight - rect.height - 10);
-  menu.style.left = `${left}px`;
-  menu.style.top = `${top}px`;
+  openMenuAt(menu, x, y);
 
   menu.querySelectorAll("[data-pick-pl]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -395,7 +401,7 @@ function openPlaylistPickerMenu(trackIdOrIds, x, y) {
       const allIn = btn.dataset.in === "1";
       const plName = state.library.playlists.find((p) => p.id === plId)?.name || "playlist";
       if (!isBatch && allIn) {
-        await invoke("remove_track_from_playlist", { playlistId: plId, trackId: ids[0] });
+        await invoke("remove_tracks_from_playlist", { playlistId: plId, trackIds: ids });
         toast(`Quitada de "${plName}"`);
       } else {
         const added = await invoke("add_tracks_to_playlist", { playlistId: plId, trackIds: ids });
@@ -449,12 +455,7 @@ function openTrackContextMenu(trackId, x, y, playlistCtxId = null) {
     ${playlistItems}
   `;
 
-  menu.classList.add("open");
-  const rect = menu.getBoundingClientRect();
-  const left = Math.min(Math.max(8, x), window.innerWidth - rect.width - 10);
-  const top = Math.min(Math.max(8, y), window.innerHeight - rect.height - 10);
-  menu.style.left = `${left}px`;
-  menu.style.top = `${top}px`;
+  openMenuAt(menu, x, y);
 
   menu.querySelector('[data-ctx="play"]')?.addEventListener("click", () => {
     closeContextMenu();
@@ -462,13 +463,13 @@ function openTrackContextMenu(trackId, x, y, playlistCtxId = null) {
   });
   menu.querySelector('[data-ctx="play-next"]')?.addEventListener("click", async () => {
     closeContextMenu();
-    state.playback = await invoke("play_next_in_queue", { trackId });
+    setPlayback(await invoke("play_next_in_queue", { trackId }));
     toast(`"${track.title}" sonará a continuación`);
     if (state.rightDrawerMode === "queue") renderRightPanel();
   });
   menu.querySelector('[data-ctx="add-queue"]')?.addEventListener("click", async () => {
     closeContextMenu();
-    state.playback = await invoke("add_to_queue", { trackId });
+    setPlayback(await invoke("add_tracks_to_queue", { trackIds: [trackId] }));
     toast("Añadida a la cola");
     if (state.rightDrawerMode === "queue") renderRightPanel();
   });
@@ -502,7 +503,7 @@ function openTrackContextMenu(trackId, x, y, playlistCtxId = null) {
   });
   menu.querySelector('[data-ctx="remove-from-pl"]')?.addEventListener("click", async () => {
     closeContextMenu();
-    await invoke("remove_track_from_playlist", { playlistId: playlistCtxId, trackId });
+    await invoke("remove_tracks_from_playlist", { playlistId: playlistCtxId, trackIds: [trackId] });
     toast("Canción quitada de la playlist");
   });
   menu.querySelector('[data-ctx="new-pl-with-track"]')?.addEventListener("click", () => {
@@ -516,10 +517,10 @@ function openTrackContextMenu(trackId, x, y, playlistCtxId = null) {
       const alreadyIn = btn.dataset.in === "1";
       const plName = state.library.playlists.find((p) => p.id === plId)?.name || "playlist";
       if (alreadyIn) {
-        await invoke("remove_track_from_playlist", { playlistId: plId, trackId });
+        await invoke("remove_tracks_from_playlist", { playlistId: plId, trackIds: [trackId] });
         toast(`Quitada de "${plName}"`);
       } else {
-        await invoke("add_track_to_playlist", { playlistId: plId, trackId });
+        await invoke("add_tracks_to_playlist", { playlistId: plId, trackIds: [trackId] });
         toast(`Añadida a "${plName}"`);
       }
     });
@@ -624,7 +625,7 @@ const callbacks = {
     state.sortDir = "asc";
     navigate(type, param, true);
     renderSidebar();
-    renderMainView(document.getElementById("main-scroll"), callbacks);
+    renderMain();
     renderSelectionBar();
     document.getElementById("main-scroll").scrollTop = 0;
   },
@@ -643,7 +644,7 @@ const callbacks = {
       state.sortBy = col;
       state.sortDir = "asc";
     }
-    renderMainView(document.getElementById("main-scroll"), callbacks);
+    renderMain();
   },
 
   toggleSelectMode() {
@@ -653,7 +654,7 @@ const callbacks = {
       state.lastSelectedId = null;
     }
     renderSelectionBar();
-    renderMainView(document.getElementById("main-scroll"), callbacks);
+    renderMain();
   },
 
   handleTrackSelect(trackId, visibleIds, { shiftKey }) {
@@ -691,7 +692,7 @@ const callbacks = {
         }
       });
     } else {
-      renderMainView(document.getElementById("main-scroll"), callbacks);
+      renderMain();
     }
   },
 
@@ -772,10 +773,10 @@ const callbacks = {
     if (open && state.vinylMode) {
       state.vinylMode = false;
       document.getElementById("btn-vinyl")?.classList.remove("active");
-      renderVinylOverlay(document.getElementById("vinyl-overlay"), callbacks);
+      renderVinyl();
     }
     state.fullscreenCanvas = open;
-    renderCinemaOverlay(document.getElementById("cinema-overlay"), callbacks);
+    renderCinema();
   },
 
   toggleVinylMode(open) {
@@ -785,11 +786,11 @@ const callbacks = {
     }
     if (open && state.fullscreenCanvas) {
       state.fullscreenCanvas = false;
-      renderCinemaOverlay(document.getElementById("cinema-overlay"), callbacks);
+      renderCinema();
     }
     state.vinylMode = open;
     document.getElementById("btn-vinyl")?.classList.toggle("active", open);
-    renderVinylOverlay(document.getElementById("vinyl-overlay"), callbacks);
+    renderVinyl();
   },
 
   async toggleMiniPlayer(enabled) {
@@ -801,7 +802,7 @@ const callbacks = {
       if (state.vinylMode) {
         state.vinylMode = false;
         document.getElementById("btn-vinyl")?.classList.remove("active");
-        renderVinylOverlay(document.getElementById("vinyl-overlay"), callbacks);
+        renderVinyl();
       }
       invalidateMiniCache();
       renderMiniPlayer(callbacks);
@@ -809,6 +810,10 @@ const callbacks = {
       renderAll(true);
     }
     updatePowerState();
+  },
+
+  toggleLyrics() {
+    document.body.classList.toggle("lyrics-off");
   },
 
   openEqModal() {
@@ -823,20 +828,13 @@ const callbacks = {
       eq_bands: partial.eq_bands ?? state.config.eq_bands,
       loudness_normalize: partial.loudness_normalize ?? state.config.loudness_normalize,
       crossfade_secs: partial.crossfade_secs ?? state.config.crossfade_secs,
+      skip_silence: partial.skip_silence ?? state.config.skip_silence,
     };
     state.config = { ...state.config, ...next };
     updateTopbarIndicators();
     if (rerenderModal) renderEqModal(callbacks);
-    if (state.view.type === "settings") {
-      renderMainView(document.getElementById("main-scroll"), callbacks);
-    }
-    await invoke("set_audio_dsp", {
-      eqEnabled: next.eq_enabled,
-      eqPreset: next.eq_preset,
-      eqBands: next.eq_bands,
-      loudnessNormalize: next.loudness_normalize,
-      crossfadeSecs: next.crossfade_secs,
-    });
+    refreshSettings();
+    await invoke("set_audio_dsp", { settings: next });
   },
 
   openMultiAdd(playlistId) {
@@ -853,9 +851,7 @@ const callbacks = {
       return;
     }
     await runDownload("quick_download_track", req, (snap) => {
-      setLibrary(snap);
-      invalidateCanvasCache();
-      renderAll(true);
+      showLibrary(snap);
       document.getElementById("modal-download").classList.remove("open");
       toast("¡Canción descargada y agregada a tu biblioteca!");
     });
@@ -898,12 +894,6 @@ const callbacks = {
   openTrackContextMenu,
   openPlaylistPicker: openPlaylistPickerMenu,
 
-  async addTrackToPlaylist(playlistId, trackId) {
-    await invoke("add_track_to_playlist", { playlistId, trackId });
-    const plName = state.library.playlists.find((p) => p.id === playlistId)?.name || "playlist";
-    toast(`Añadida a "${plName}"`);
-  },
-
   async addTracksToPlaylist(playlistId, trackIds) {
     const added = await invoke("add_tracks_to_playlist", { playlistId, trackIds });
     const plName = state.library.playlists.find((p) => p.id === playlistId)?.name || "playlist";
@@ -915,73 +905,23 @@ const callbacks = {
   },
 
   async reorderQueue(fromIndex, toIndex) {
-    state.playback = await invoke("reorder_queue", { fromIndex, toIndex });
+    setPlayback(await invoke("reorder_queue", { fromIndex, toIndex }));
     renderRightPanel();
   },
 
-  async pickPlaylistCover(playlistId) {
-    try {
-      const snap = await invoke("pick_playlist_cover", { playlistId });
-      if (snap) {
-        setLibrary(snap);
-        renderAll(true);
-        toast("Foto de playlist actualizada");
-      }
-    } catch (e) {
-      toast(`No se pudo cambiar la foto: ${e}`, "err");
-    }
-  },
-
-  async clearPlaylistCover(playlistId) {
-    const snap = await invoke("clear_playlist_cover", { playlistId });
-    setLibrary(snap);
-    renderAll(true);
-    toast("Foto personalizada quitada");
-  },
-
-  async pickArtistCover(artistName) {
-    try {
-      const snap = await invoke("pick_artist_cover", { artistName });
-      if (snap) {
-        setLibrary(snap);
-        renderAll(true);
-        toast(`Foto de ${artistName} actualizada`);
-      }
-    } catch (e) {
-      toast(`No se pudo cambiar la foto: ${e}`, "err");
-    }
-  },
-
-  async clearArtistCover(artistName) {
-    const snap = await invoke("clear_artist_cover", { artistName });
-    setLibrary(snap);
-    renderAll(true);
-    toast("Foto de artista restaurada");
-  },
-
-  async pickTrackCover(trackId) {
-    try {
-      const snap = await invoke("pick_track_cover", { trackId });
-      if (snap) {
-        setLibrary(snap);
-        invalidatePlayerCache();
-        invalidateCanvasCache();
-        invalidateMiniCache();
-        renderAll(true);
-        toast("Portada de la canción actualizada");
-      }
-    } catch (e) {
-      toast(`No se pudo cambiar la portada: ${e}`, "err");
-    }
-  },
-
-  async clearTrackCover(trackId) {
-    const snap = await invoke("clear_track_cover", { trackId });
-    setLibrary(snap);
-    invalidateTrackViews();
-    renderAll(true);
-    toast("Portada original restaurada");
-  },
+  pickPlaylistCover: (playlistId) =>
+    changeLibrary("pick_playlist_cover", { playlistId }, "Foto de playlist actualizada"),
+  clearPlaylistCover: (playlistId) =>
+    changeLibrary("clear_playlist_cover", { playlistId }, "Foto personalizada quitada"),
+  pickArtistCover: (artistName) =>
+    changeLibrary("pick_artist_cover", { artistName }, `Foto de ${artistName} actualizada`),
+  clearArtistCover: (artistName) =>
+    changeLibrary("clear_artist_cover", { artistName }, "Foto de artista restaurada"),
+  pickTrackCover: (trackId) =>
+    changeLibrary("pick_track_cover", { trackId }, "Portada de la canción actualizada"),
+  clearTrackCover: (trackId) =>
+    changeLibrary("clear_track_cover", { trackId }, "Portada original restaurada"),
+  clearCanvas: (trackId) => changeLibrary("clear_track_canvas", { trackId }, "Canvas quitado"),
 
   openCanvasStudio(trackId, initialProbe = null) {
     openCanvasStudioModal(trackId, initialProbe, {
@@ -993,67 +933,41 @@ const callbacks = {
           return null;
         }
       },
-      trimAndSetCanvas: async (req) => {
-        try {
-          const snap = await invoke("trim_and_set_canvas", { request: req });
-          setLibrary(snap);
-          invalidateCanvasCache();
-          invalidateMiniCache();
-          renderAll(true);
-          toast(`Canvas de ${req.duration_secs}s guardado`);
-          return true;
-        } catch (e) {
-          toast(`Error al recortar Canvas: ${e}`, "err");
-          return false;
-        }
-      },
-      attachCanvasDirect: async (tid, sourceVideoPath) => {
-        try {
-          const snap = await invoke("attach_canvas_direct_cmd", {
-            trackId: tid,
-            sourceVideoPath,
-          });
-          setLibrary(snap);
-          invalidateCanvasCache();
-          invalidateMiniCache();
-          renderAll(true);
-          toast("Canvas asignado correctamente");
-          return true;
-        } catch (e) {
-          toast(`Error al asignar Canvas: ${e}`, "err");
-          return false;
-        }
-      },
+      trimAndSetCanvas: (request) =>
+        changeLibrary(
+          "trim_and_set_canvas",
+          { request },
+          `Canvas de ${request.duration_secs}s guardado`
+        ),
+      attachCanvasDirect: (tid, sourceVideoPath) =>
+        changeLibrary(
+          "attach_canvas_direct_cmd",
+          { trackId: tid, sourceVideoPath },
+          "Canvas asignado correctamente"
+        ),
       clearCanvas: callbacks.clearCanvas,
     });
   },
 
-  async clearCanvas(trackId) {
-    const snap = await invoke("clear_track_canvas", { trackId });
-    setLibrary(snap);
-    invalidateCanvasCache();
-    invalidateMiniCache();
-    renderAll(true);
-    toast("Canvas quitado");
-  },
-
   async removeFromQueue(index) {
-    state.playback = await invoke("remove_from_queue", { index });
+    setPlayback(await invoke("remove_from_queue", { index }));
     renderRightPanel();
   },
 
-  async addFolder() {
-    try {
-      const snap = await invoke("add_music_folder");
-      if (snap) {
-        setLibrary(snap);
-        renderAll(true);
-        toast(`Biblioteca actualizada (${snap.tracks.length} canciones)`);
-      }
-    } catch (e) {
-      toast(`Error al agregar carpeta: ${e}`, "err");
-    }
-  },
+  addFolder: () =>
+    changeLibrary(
+      "add_music_folder",
+      {},
+      (snap) => `Biblioteca actualizada (${snap.tracks.length} canciones)`
+    ),
+  removeFolder: (folder) =>
+    changeLibrary("remove_music_folder", { folder }, "Carpeta eliminada de la biblioteca"),
+  rescanLibrary: () =>
+    changeLibrary(
+      "rescan_library",
+      {},
+      (snap) => `Escaneo completo: ${snap.tracks.length} canciones`
+    ),
 
   async exportCanvases() {
     try {
@@ -1069,27 +983,11 @@ const callbacks = {
     }
   },
 
-  async removeFolder(folder) {
-    const snap = await invoke("remove_music_folder", { folder });
-    setLibrary(snap);
-    renderAll(true);
-    toast("Carpeta eliminada de la biblioteca");
-  },
-
-  async rescanLibrary() {
-    const snap = await invoke("rescan_library");
-    setLibrary(snap);
-    invalidateCanvasCache();
-    renderAll(true);
-    toast(`Escaneo completo: ${snap.tracks.length} canciones`);
-  },
-
   async setDownloadAnyFormat(formatVariant) {
     try {
       const snap = await invoke("set_download_any_format", { formatVariant });
-      setLibrary(snap);
       state.config.preferred_download_any_format = formatVariant;
-      renderAll();
+      showLibrary(snap);
       if (snap.download_any_running) {
         toast(`Guardado en ${formatVariant} — reiniciá Download Any para aplicarlo`);
       } else {
@@ -1123,9 +1021,7 @@ const callbacks = {
   async checkUpdates(silent = false) {
     if (state.updateChecking) return;
     state.updateChecking = true;
-    if (state.view.type === "settings") {
-      renderMainView(document.getElementById("main-scroll"), callbacks);
-    }
+    refreshSettings();
     try {
       const res = await invoke("check_for_updates");
       state.updateInfo = res;
@@ -1139,9 +1035,7 @@ const callbacks = {
       if (!silent) toast(`No se pudo buscar actualizaciones: ${e}`, "err");
     } finally {
       state.updateChecking = false;
-      if (state.view.type === "settings") {
-        renderMainView(document.getElementById("main-scroll"), callbacks);
-      }
+      refreshSettings();
     }
   },
 
@@ -1154,18 +1048,14 @@ const callbacks = {
       percent: 10,
       detail: "Iniciando descarga desde GitHub...",
     };
-    if (state.view.type === "settings") {
-      renderMainView(document.getElementById("main-scroll"), callbacks);
-    }
+    refreshSettings();
     try {
       await invoke("install_update", { downloadUrl: url });
     } catch (e) {
       state.updateInstalling = false;
       state.updateProgress = null;
       toast(`Error al actualizar: ${e}`, "err");
-      if (state.view.type === "settings") {
-        renderMainView(document.getElementById("main-scroll"), callbacks);
-      }
+      refreshSettings();
     }
   },
 
@@ -1174,22 +1064,9 @@ const callbacks = {
   },
 
   async updatePreferences(partial) {
+    if ("online_lyrics" in partial) forgetLyrics();
     state.config = { ...state.config, ...partial };
-    const snap = await invoke("update_preferences", {
-      autoMatchCanvasById: partial.auto_match_canvas_by_id ?? null,
-      canvasInMusicFolder: partial.canvas_in_music_folder ?? null,
-      syncDownloadAnyFolder: partial.sync_download_any_folder ?? null,
-      showCanvasPanel: partial.show_canvas_panel ?? null,
-      uiTheme: null,
-      uiLayout: partial.ui_layout ?? null,
-      uiPalette: partial.ui_palette ?? null,
-      autoCheckUpdates: partial.auto_check_updates ?? null,
-      minimizeToTray: partial.minimize_to_tray ?? null,
-      discordRpcEnabled: partial.discord_rpc_enabled ?? null,
-    });
-    setLibrary(snap);
-    invalidateCanvasCache();
-    renderAll(true);
+    showLibrary(await invoke("update_preferences", { patch: partial }));
   },
 
   openEditPlaylist(playlistId) {
@@ -1218,9 +1095,7 @@ function updatePowerState() {
   syncVinylPowerState();
   if (!shouldIdle) {
     updatePlayerBar();
-    if (state.vinylMode) renderVinylOverlay(document.getElementById("vinyl-overlay"), callbacks);
-    if (state.fullscreenCanvas) renderCinemaOverlay(document.getElementById("cinema-overlay"), callbacks);
-    if (state.miniPlayer) renderMiniPlayer(callbacks);
+    renderOpenViews();
   }
 }
 
@@ -1237,24 +1112,16 @@ function bindPowerSavingListeners() {
 }
 
 // ======================= Playback State Sync =======================
-let lastTrackIdForAmbient = null;
+let lastPlaybackSeq = 0;
 
 function applyPlaybackUpdate(status) {
-  if (!status) return;
-  if (typeof status.seq === "number" && status.seq < state.lastPlaybackSeq) {
-    return;
-  }
-  if (typeof status.seq === "number") {
-    state.lastPlaybackSeq = status.seq;
-  }
+  if (!status || status.seq < lastPlaybackSeq) return;
+  lastPlaybackSeq = status.seq;
 
-  const prevTrackId = state.playback.track_id;
-  const prevPlaying = state.playback.is_playing;
-  // Lightweight playback ticks omit the full queue array to avoid cloning/serializing it every tick
-  const mergedQueue = Array.isArray(status.queue) ? status.queue : state.playback.queue;
-  state.playback = { ...status, queue: mergedQueue };
+  const { track_id: prevTrackId, is_playing: prevPlaying } = state.playback;
+  setPlayback(status);
 
-  // When hidden in tray and track/play state didn't change, skip all DOM & GPU work!
+  // En la bandeja, si no cambió nada importante, no se dibuja
   if (document.hidden && prevTrackId === status.track_id && prevPlaying === status.is_playing) {
     return;
   }
@@ -1264,17 +1131,12 @@ function applyPlaybackUpdate(status) {
     track.last_played_unix = Math.floor(Date.now() / 1000);
     track.play_count = (track.play_count || 0) + 1;
   }
-  if (track && track.id !== lastTrackIdForAmbient) {
-    lastTrackIdForAmbient = track.id;
-    updateAmbientFromCover(track.cover_url);
-  }
-
   updatePlayerBar();
 
   if (prevTrackId !== status.track_id) {
     renderRightPanel(true);
     if (!state.miniPlayer) {
-      renderMainView(document.getElementById("main-scroll"), callbacks);
+      renderMain();
     }
   } else if (prevPlaying !== status.is_playing) {
     syncCanvasVideoPlayback();
@@ -1283,15 +1145,15 @@ function applyPlaybackUpdate(status) {
     }
   }
 
-  if (state.fullscreenCanvas) {
-    renderCinemaOverlay(document.getElementById("cinema-overlay"), callbacks);
-  }
-  if (state.vinylMode) {
-    renderVinylOverlay(document.getElementById("vinyl-overlay"), callbacks);
-  }
-  if (state.miniPlayer) {
-    renderMiniPlayer(callbacks);
-  }
+  renderOpenViews();
+}
+
+/** Actualiza las vistas que estén abiertas por encima de la biblioteca. */
+function renderOpenViews() {
+  if (state.fullscreenCanvas) renderCinema();
+  if (state.vinylMode) renderVinyl();
+  if (state.miniPlayer) renderMiniPlayer(callbacks);
+  syncLyrics();
 }
 
 // ======================= Global Shell Events =======================
@@ -1322,13 +1184,13 @@ function bindShellEvents() {
       navigate("songs", null, false);
       renderSidebar();
     }
-    renderMainView(document.getElementById("main-scroll"), callbacks);
+    renderMain();
   });
   searchClear.addEventListener("click", () => {
     searchInput.value = "";
     state.searchQuery = "";
     searchClear.style.display = "none";
-    renderMainView(document.getElementById("main-scroll"), callbacks);
+    renderMain();
   });
 
   document.querySelectorAll("#format-filters [data-filter]").forEach((btn) => {
@@ -1341,7 +1203,7 @@ function bindShellEvents() {
         navigate("songs", null, true);
         renderSidebar();
       }
-      renderMainView(document.getElementById("main-scroll"), callbacks);
+      renderMain();
     });
   });
 
@@ -1427,42 +1289,7 @@ function bindShellEvents() {
     openTrackContextMenu(t.id, e.clientX, y, null);
   });
 
-  document.getElementById("btn-play").addEventListener("click", (e) => {
-    e.currentTarget.blur();
-    callbacks.togglePlayPause();
-  });
-  document.getElementById("btn-next").addEventListener("click", () => callbacks.nextTrack());
-  document.getElementById("btn-prev").addEventListener("click", () => callbacks.prevTrack());
-  document.getElementById("btn-shuffle").addEventListener("click", () => callbacks.toggleShuffle());
-  document.getElementById("btn-repeat").addEventListener("click", async () => {
-    applyPlaybackUpdate(await invoke("cycle_repeat"));
-  });
-  document.getElementById("btn-mute").addEventListener("click", () => callbacks.toggleMute());
-
-  const seekEl = document.getElementById("seek-slider");
-  seekEl.addEventListener("pointerdown", () => {
-    state.isSeeking = true;
-  });
-  seekEl.addEventListener("input", () => {
-    state.isSeeking = true;
-    const dur = state.playback.duration_secs || getCurrentTrack()?.duration_secs || 0;
-    const ratio = Number(seekEl.value) / 1000;
-    seekEl.style.setProperty("--pct", `${(ratio * 100).toFixed(2)}%`);
-    document.getElementById("time-current").textContent = formatTime(ratio * dur);
-  });
-  seekEl.addEventListener("change", async () => {
-    const dur = state.playback.duration_secs || getCurrentTrack()?.duration_secs || 0;
-    const target = (Number(seekEl.value) / 1000) * dur;
-    state.isSeeking = false;
-    await callbacks.seekTo(target);
-  });
-
-  const volEl = document.getElementById("volume-slider");
-  volEl.addEventListener("input", async () => {
-    const pct = Number(volEl.value);
-    volEl.style.setProperty("--pct", `${pct}%`);
-    applyPlaybackUpdate(await invoke("set_volume", { volume: pct / 100 }));
-  });
+  bindTransport("bar", callbacks);
 
   // Delegated modal close
   document.addEventListener("click", (e) => {
@@ -1524,9 +1351,8 @@ function bindShellEvents() {
       artist: artist || null,
       album: album || null,
     });
-    setLibrary(snap);
-    invalidateTrackViews();
-    renderAll(true);
+    forgetLyrics();
+    showLibrary(snap);
     document.getElementById("modal-track-edit").classList.remove("open");
     toast("Datos de la canción actualizados");
   });
@@ -1579,6 +1405,8 @@ function bindShellEvents() {
       callbacks.toggleMute();
     } else if (e.key.toLowerCase() === "v") {
       callbacks.toggleVinylMode(!state.vinylMode);
+    } else if (e.key.toLowerCase() === "t") {
+      callbacks.toggleLyrics();
     } else if (e.key.toLowerCase() === "f") {
       callbacks.toggleCinema(!state.fullscreenCanvas);
     } else if (e.key.toLowerCase() === "l") {
@@ -1596,9 +1424,7 @@ function bindShellEvents() {
 
 // ======================= Native Drag & Drop & Tauri Events =======================
 async function bindTauriEvents() {
-  if (!tauriEvent) return;
-
-  await tauriEvent.listen("playback-tick", (ev) => {
+  await listen("playback-tick", (ev) => {
     if (typeof ev.payload?.window_in_front === "boolean" && ev.payload.window_in_front !== windowFocused) {
       windowFocused = ev.payload.window_in_front;
       updatePowerState();
@@ -1606,25 +1432,21 @@ async function bindTauriEvents() {
     applyPlaybackUpdate(ev.payload);
   });
 
-  await tauriEvent.listen("window-power-state", (ev) => {
+  await listen("window-power-state", (ev) => {
     windowFocused = Boolean(ev.payload);
     updatePowerState();
   });
 
-  await tauriEvent.listen("library-updated", (ev) => {
-    setLibrary(ev.payload);
-    invalidateTrackViews();
-    renderAll(true);
+  await listen("library-updated", (ev) => {
+    showLibrary(ev.payload);
   });
 
-  await tauriEvent.listen("update-progress", (ev) => {
+  await listen("update-progress", (ev) => {
     state.updateProgress = ev.payload;
-    if (state.view.type === "settings") {
-      renderMainView(document.getElementById("main-scroll"), callbacks);
-    }
+    refreshSettings();
   });
 
-  await tauriEvent.listen("download-progress", (ev) => {
+  await listen("download-progress", (ev) => {
     if (!state.downloading) return;
     state.downloadProgress = ev.payload;
     renderDownloadButton();
@@ -1632,7 +1454,7 @@ async function bindTauriEvents() {
   });
 
   // Commands triggered from the Steam-style Tray Menu or Windows Taskbar Jump List
-  await tauriEvent.listen("app-command", (ev) => {
+  await listen("app-command", (ev) => {
     const cmd = String(ev.payload || "");
     if (cmd.startsWith("nav:")) {
       const target = cmd.slice(4);
@@ -1657,7 +1479,7 @@ async function bindTauriEvents() {
   const dropOverlay = document.getElementById("drop-overlay");
   const dropSub = document.getElementById("drop-overlay-sub");
 
-  await tauriEvent.listen("tauri://drag-enter", () => {
+  await listen("tauri://drag-enter", () => {
     const cur = getCurrentTrack();
     dropSub.textContent = cur
       ? `Soltá un video/GIF para crear un Canvas de 10s+ para "${cur.title}".`
@@ -1665,11 +1487,11 @@ async function bindTauriEvents() {
     dropOverlay.classList.add("open");
   });
 
-  await tauriEvent.listen("tauri://drag-leave", () => {
+  await listen("tauri://drag-leave", () => {
     dropOverlay.classList.remove("open");
   });
 
-  await tauriEvent.listen("tauri://drag-drop", async (ev) => {
+  await listen("tauri://drag-drop", async (ev) => {
     dropOverlay.classList.remove("open");
     const paths = ev.payload?.paths || [];
     if (!paths.length) return;
@@ -1709,8 +1531,7 @@ async function boot() {
     ]);
     setLibrary(lib);
     state.config = cfg;
-    state.playback = pb;
-    state.lastPlaybackSeq = pb.seq || 0;
+    setPlayback(pb);
     state.rightDrawerMode = cfg.show_canvas_panel ? "canvas" : "hidden";
     applyAppearance(cfg.ui_layout, cfg.ui_palette);
 

@@ -516,26 +516,6 @@ button svg,
   font-weight: 600;
 }
 
-.sync-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--accent);
-  background: var(--accent-dim);
-  padding: 3px 8px;
-  border-radius: 99px;
-  border: 1px solid rgba(30, 215, 96, 0.24);
-}
-.sync-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 8px var(--accent);
-}
-
 .nav-group {
   display: flex;
   flex-direction: column;
@@ -1684,8 +1664,11 @@ button svg,
 .canvas-center-art {
   position: relative;
   z-index: 2;
-  margin: auto;
-  width: 72%;
+  /* Ocupa el alto que queda libre y sigue siendo cuadrada */
+  flex: 1 1 0;
+  min-height: 0;
+  max-width: 82%;
+  margin: 0 auto;
   aspect-ratio: 1 / 1;
   border-radius: 12px;
   overflow: hidden;
@@ -1714,6 +1697,7 @@ button svg,
 }
 
 .canvas-top-bar {
+  order: -1;
   position: relative;
   z-index: 3;
   display: flex;
@@ -1872,6 +1856,91 @@ button svg,
   font-weight: 700;
   margin-top: 2px;
   font-variant-numeric: tabular-nums;
+}
+
+/* Letra: en el panel, el modo Cine y el Vinilo */
+.lyrics-card {
+  flex: 1;
+  min-height: 190px;
+}
+.lyrics {
+  position: relative;
+  flex: 1;
+  height: 0;
+  min-height: 150px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  mask-image: linear-gradient(transparent, #000 14%, #000 86%, transparent);
+}
+.lyrics p {
+  padding: 5px 0;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--text-secondary);
+  transition: color 0.25s ease, opacity 0.25s ease;
+}
+.lyrics.timed p {
+  opacity: 0.55;
+  cursor: pointer;
+}
+.lyrics.timed p:hover {
+  opacity: 0.85;
+}
+.lyrics.timed p.now {
+  color: var(--accent);
+  opacity: 1;
+}
+.lyrics-note {
+  height: 100%;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+.lyrics-big {
+  flex: 0 1 540px;
+  height: 100%;
+}
+.lyrics-big p {
+  padding: 9px 0;
+  font-size: clamp(20px, 2.3vw, 32px);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: #fff;
+  text-shadow: 0 2px 16px rgba(0, 0, 0, 0.6);
+}
+.lyrics-big.timed p.now {
+  color: #fff;
+}
+/* Sin letra para mostrar, la portada queda centrada como siempre */
+.lyrics-big:not([data-status="ready"]),
+.lyrics-off .lyrics-big {
+  display: none;
+}
+
+/* Espectro de los modos Cine y Vinilo */
+.spectrum {
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 2;
+  height: 26vh;
+  display: flex;
+  align-items: flex-end;
+  gap: 0.35vw;
+  padding: 0 1vw;
+  opacity: 0.34;
+  pointer-events: none;
+}
+.spectrum i {
+  flex: 1;
+  height: 100%;
+  border-radius: 4px 4px 0 0;
+  background: linear-gradient(to top, var(--accent), transparent);
+  transform: scaleY(0.012);
+  transform-origin: bottom;
 }
 
 /* Queue list */
@@ -2327,11 +2396,13 @@ button svg,
 .cinema-center {
   position: relative;
   z-index: 3;
-  margin: auto;
+  flex: 1;
+  min-height: 0;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 18px;
+  justify-content: center;
+  gap: clamp(32px, 6vw, 96px);
+  padding: 0 48px;
 }
 .cinema-art-card {
   width: min(320px, 42vh);
@@ -3082,11 +3153,18 @@ body.is-mini-player .mini-player-shell {
   pointer-events: none;
 }
 
-.vinyl-stage-center {
+.vinyl-stage {
   position: relative;
   z-index: 4;
   flex: 1;
   min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(16px, 3vw, 56px);
+}
+.vinyl-stage-center {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -3245,7 +3323,7 @@ body.is-mini-player .mini-player-shell {
   display: grid;
   place-items: center;
 }
-.vinyl-cover-img {
+.vinyl-label-ring img {
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -3453,13 +3531,14 @@ body.is-mini-player .mini-player-shell {
 .mini-vinyl-stage {
   position: relative;
   z-index: 2;
-  margin: auto;
-  width: 76%;
+  flex: 1 1 0;
+  min-height: 0;
+  max-width: 82%;
+  margin: 0 auto;
   aspect-ratio: 1 / 1;
   display: grid;
   place-items: center;
   cursor: pointer;
-  transition: transform 0.2s ease;
 }
 .mini-vinyl-stage:hover {
   transform: scale(1.04);

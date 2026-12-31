@@ -4,8 +4,8 @@
 //! audio_stress --secs 60 --load 6 --prio normal|above --cf 2 --eq --norm --commands archivo...
 //! La carga corre aparte, siempre con tiempo límite.
 
-use play_any_lib::audio::AudioEngine;
-use play_any_lib::audio::engine::EngineInitOptions;
+use play_any_lib::audio::engine::{EngineEvent, EngineInitOptions};
+use play_any_lib::audio::{AudioEngine, TrackSource, Transition};
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::OnceLock;
@@ -16,12 +16,12 @@ static ENGINE: OnceLock<AudioEngine> = OnceLock::new();
 static FILES: OnceLock<Vec<PathBuf>> = OnceLock::new();
 static INDEX: AtomicUsize = AtomicUsize::new(0);
 
-fn play(i: usize, crossfade: bool) {
+fn play(i: usize, transition: Transition) {
     let (Some(engine), Some(files)) = (ENGINE.get(), FILES.get()) else {
         return;
     };
     engine
-        .load_and_play(&files[i % files.len()], "test".into(), 0.0, true, crossfade)
+        .load_and_play(TrackSource::new(&files[i % files.len()]), transition)
         .expect("cargar tema");
 }
 
@@ -117,12 +117,16 @@ fn main() {
             crossfade_secs: cf,
             cut_log_path: std::env::var_os("CUT_LOG").map(PathBuf::from),
         },
-        || play(INDEX.fetch_add(1, Ordering::AcqRel) + 1, true),
+        |event| {
+            if event == EngineEvent::NearEnd {
+                play(INDEX.fetch_add(1, Ordering::AcqRel) + 1, Transition::Natural);
+            }
+        },
     )
     .expect("motor de audio");
 
     let engine = ENGINE.get_or_init(|| engine);
-    play(0, false);
+    play(0, Transition::Cut);
     std::thread::sleep(Duration::from_secs(1));
 
     let _burner = (load > 0).then(|| {
@@ -156,7 +160,7 @@ fn main() {
                 if seek_next {
                     engine.seek(20.0 + (INDEX.load(Ordering::Acquire) % 5) as f64 * 11.0);
                 } else {
-                    play(INDEX.fetch_add(1, Ordering::AcqRel) + 1, false);
+                    play(INDEX.fetch_add(1, Ordering::AcqRel) + 1, Transition::Cut);
                 }
                 seek_next = !seek_next;
                 pending = true;

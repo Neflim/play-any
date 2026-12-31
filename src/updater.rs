@@ -1,6 +1,6 @@
 use crate::config::AppConfig;
 use crate::models::{UpdateCheckResult, UpdateProgressEvent};
-use crate::process::hidden_command;
+use crate::util::{curl_command, http_get};
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,9 +10,7 @@ const GITHUB_OWNER: &str = "Neflim";
 const GITHUB_REPO: &str = "play-any";
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-fn curl_program() -> &'static str {
-    if cfg!(windows) { "curl.exe" } else { "curl" }
-}
+const USER_AGENT: &str = concat!("Play-Any/", env!("CARGO_PKG_VERSION"));
 
 /// Parses `v1.2.3` or `1.2.3` into a sortable `(major, minor, patch)` tuple.
 pub fn parse_semver(raw: &str) -> Option<(u32, u32, u32)> {
@@ -42,32 +40,8 @@ pub fn check_for_updates() -> Result<UpdateCheckResult> {
         "https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
     );
 
-    let output = hidden_command(curl_program())
-        .args([
-            "-sS",
-            "-L",
-            "--max-time",
-            "12",
-            "-H",
-            "Accept: application/vnd.github+json",
-            "-H",
-            &format!("User-Agent: Play-Any/{CURRENT_VERSION}"),
-            "-w",
-            "\n%{http_code}",
-            &api_url,
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .context("No se pudo ejecutar curl para buscar actualizaciones")?;
-
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr);
-        bail!("Error de red al buscar actualizaciones: {}", err.trim());
-    }
-
-    let raw = String::from_utf8_lossy(&output.stdout);
-    let (body, status_str) = raw.rsplit_once('\n').unwrap_or((raw.as_ref(), "0"));
-    let status_code: u16 = status_str.trim().parse().unwrap_or(0);
+    let (status_code, body) =
+        http_get(&api_url, USER_AGENT).context("No se pudo buscar actualizaciones")?;
 
     if status_code == 404 {
         // No GitHub Releases published yet — treat cleanly as up to date
@@ -90,7 +64,7 @@ pub fn check_for_updates() -> Result<UpdateCheckResult> {
     }
 
     let json: serde_json::Value =
-        serde_json::from_str(body).context("Respuesta inválida de GitHub Releases")?;
+        serde_json::from_str(&body).context("Respuesta inválida de GitHub Releases")?;
 
     let tag = json
         .get("tag_name")
@@ -195,18 +169,10 @@ where
         detail: "Descargando nueva versión de Play Any desde GitHub...".to_string(),
     });
 
-    let output = hidden_command(curl_program())
-        .args([
-            "-fSL",
-            "--max-time",
-            "180",
-            "-H",
-            &format!("User-Agent: Play-Any/{CURRENT_VERSION}"),
-            "-o",
-        ])
+    let output = curl_command(USER_AGENT, 180)
+        .args(["-f", "-o"])
         .arg(&staged_exe)
         .arg(download_url)
-        .stdin(Stdio::null())
         .output()
         .context("Error al descargar el ejecutable actualizado")?;
 

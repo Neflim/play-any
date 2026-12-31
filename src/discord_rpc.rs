@@ -1,7 +1,8 @@
+use crate::util::since_epoch;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::sync::mpsc::{self, Sender};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 /// Public Discord application client ID for Rich Presence ("Play Any").
 /// Users can also override via `PLAY_ANY_DISCORD_APP_ID` env var if desired.
@@ -197,10 +198,7 @@ fn send_listening_activity(
     duration_secs: f64,
 ) -> std::io::Result<()> {
     *nonce += 1;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let now = since_epoch(SystemTime::now()).as_secs();
     let start = now.saturating_sub(position_secs.max(0.0) as u64);
     let timestamps = if duration_secs > 1.0 {
         let end = start + (duration_secs as u64);

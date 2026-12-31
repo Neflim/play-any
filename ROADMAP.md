@@ -25,3 +25,10 @@ Reproductor de música nativo para **Opus** y **FLAC** en **Windows PC** (Rust +
 - **v1.0.7**: El Canvas automático busca el **videoclip oficial** cuando la canción es solo audio (la tapa quieta de YouTube Music). Las playlists bajan de a 3 canciones a la vez y solo el tramo del video que se usa. Al terminar informa cuántas quedaron sin videoclip y el motivo de las que fallaron. Limpieza de código repetido en PC y Android.
 - **v1.0.8**: **Aleatorio de verdad**: mezcla la lista una vez y pasa por todas las canciones antes de repetir. *A continuación*, *Anterior* y *Reproducir a continuación* respetan ese orden, y al apagarlo vuelve el original. En Android el aleatorio ya no deja canciones sin sonar.
 - **v1.0.9**: Las canciones con tildes y eñes ya no figuran como fallidas al descargarlas. Antes de bajar una playlist se revisa la carpeta, para no repetir lo que ya está. El Canvas automático acepta videos en vivo si están en el canal del artista y no hay un videoclip normal.
+- **v2.0.0** (PC):
+  1. **Sonido**: el limitador pasa a actuar después del volumen, el ecualizador deja margen para no distorsionar, el volumen parejo es una ganancia fija por canción (antes subía y bajaba dentro del tema) y el conversor de frecuencia es un filtro sinc de verdad.
+  2. **Transiciones**: temas pegados sin pausa, silencios de las puntas salteados y la última canción de la cola ya no se corta con el crossfade activado.
+  3. **Letras sincronizadas** en el panel y en los modos Cine y Vinilo.
+  4. **Diseño**: espectro en vivo, portadas cuadradas y *Camaleón* con el color que más se ve en la tapa.
+  5. **Playlists de a 5 canciones** a la vez, que se cortan solas si YouTube frena las descargas.
+  6. **Código**: controles, ventanas y utilidades repetidas unificadas, y lo que no se usaba, afuera.

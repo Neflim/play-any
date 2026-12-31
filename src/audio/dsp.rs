@@ -1,238 +1,228 @@
-use std::f32::consts::PI;
+use std::f64::consts::PI;
 
-/// Standard 10-band ISO graphic equalizer center frequencies (Hz).
-pub const EQ_BAND_FREQS: [f32; 10] = [
+/// Frecuencias centrales (Hz) del ecualizador gráfico de 10 bandas.
+pub const EQ_BAND_FREQS: [f64; 10] = [
     31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
 ];
+/// Por debajo de esto una banda no cambia nada.
+const MIN_BAND_DB: f32 = 0.05;
 
+/// Filtro de segundo orden. En `f64`: con 31 Hz a 48 kHz, `f32` agrega ruido propio.
 #[derive(Debug, Clone, Copy)]
-struct BiquadCoeffs {
-    b0: f32,
-    b1: f32,
-    b2: f32,
-    a1: f32,
-    a2: f32,
+struct Biquad {
+    b: [f64; 3],
+    a: [f64; 2],
 }
 
-impl Default for BiquadCoeffs {
-    fn default() -> Self {
-        Self {
-            b0: 1.0,
-            b1: 0.0,
-            b2: 0.0,
-            a1: 0.0,
-            a2: 0.0,
-        }
+impl Biquad {
+    fn new(b: [f64; 3], a: [f64; 3]) -> Self {
+        Self { b: b.map(|v| v / a[0]), a: [a[1] / a[0], a[2] / a[0]] }
+    }
+
+    fn peaking(rate: f64, freq: f64, gain_db: f64) -> Self {
+        let a = 10f64.powf(gain_db / 40.0);
+        let w = 2.0 * PI * freq / rate;
+        let alpha = w.sin() / (2.0 * 1.41);
+        let mid = -2.0 * w.cos();
+        Self::new(
+            [1.0 + alpha * a, mid, 1.0 - alpha * a],
+            [1.0 + alpha / a, mid, 1.0 - alpha / a],
+        )
+    }
+
+    /// Estante de graves o, espejado, de agudos.
+    fn shelf(rate: f64, freq: f64, gain_db: f64, high: bool) -> Self {
+        const SLOPE: f64 = 0.707;
+        let a = 10f64.powf(gain_db / 40.0);
+        let w = 2.0 * PI * freq / rate;
+        let side = if high { -1.0 } else { 1.0 };
+        let cos = side * w.cos();
+        let alpha = w.sin() / 2.0 * ((a + 1.0 / a) * (1.0 / SLOPE - 1.0) + 2.0).sqrt();
+        let k = 2.0 * a.sqrt() * alpha;
+        let (up, down) = (a + 1.0, a - 1.0);
+        Self::new(
+            [
+                a * (up - down * cos + k),
+                side * 2.0 * a * (down - up * cos),
+                a * (up - down * cos - k),
+            ],
+            [up + down * cos + k, side * -2.0 * (down + up * cos), up + down * cos - k],
+        )
+    }
+
+    /// Cuánto amplifica a la frecuencia `w` (radianes por muestra).
+    fn gain_at(&self, w: f64) -> f64 {
+        let size = |c0: f64, c1: f64, c2: f64| {
+            (c0 + c1 * w.cos() + c2 * (2.0 * w).cos()).hypot(c1 * w.sin() + c2 * (2.0 * w).sin())
+        };
+        size(self.b[0], self.b[1], self.b[2]) / size(1.0, self.a[0], self.a[1])
     }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 struct BiquadState {
-    z1: f32,
-    z2: f32,
+    z1: f64,
+    z2: f64,
 }
 
 impl BiquadState {
     #[inline]
-    fn process(&mut self, x: f32, c: &BiquadCoeffs) -> f32 {
-        let y = c.b0 * x + self.z1;
-        self.z1 = c.b1 * x - c.a1 * y + self.z2;
-        self.z2 = c.b2 * x - c.a2 * y;
-        // Flush denormals to zero so CPU stays icy cool during silence
-        if self.z1.abs() < 1e-20 {
-            self.z1 = 0.0;
-        }
-        if self.z2.abs() < 1e-20 {
-            self.z2 = 0.0;
-        }
+    fn process(&mut self, x: f64, c: &Biquad) -> f64 {
+        // Los números diminutos que quedan en los silencios cuestan mucha CPU
+        let flush = |v: f64| if v.abs() < 1e-20 { 0.0 } else { v };
+        let y = c.b[0] * x + self.z1;
+        self.z1 = flush(c.b[1] * x - c.a[0] * y + self.z2);
+        self.z2 = flush(c.b[2] * x - c.a[1] * y);
         y
     }
 }
 
-/// Pure-Rust real-time stereo 10-band graphic EQ + optional loudness normalizer + soft limiter.
-pub struct AudioDsp {
-    sample_rate: f32,
-    enabled: bool,
+/// Ecualizador gráfico de 10 bandas. Antes de ecualizar baja el nivel justo lo que las bandas
+/// pueden subir, así el resultado nunca supera al original y no hace falta recortarlo.
+pub struct Equalizer {
+    rate: f64,
     gains_db: [f32; 10],
-    coeffs: [BiquadCoeffs; 10],
-    state_l: [BiquadState; 10],
-    state_r: [BiquadState; 10],
-    normalize_enabled: bool,
-    rms_env: f32,
-    norm_gain: f32,
+    /// Solo las bandas que cambian algo, con el estado de cada canal.
+    bands: Vec<(Biquad, [BiquadState; 2])>,
+    preamp: f64,
+    smooth_preamp: f64,
 }
 
-impl AudioDsp {
+impl Equalizer {
     pub fn new(sample_rate: u32) -> Self {
-        let mut dsp = Self {
-            sample_rate: (sample_rate.max(8000)) as f32,
-            enabled: false,
+        Self {
+            rate: f64::from(sample_rate.max(8000)),
             gains_db: [0.0; 10],
-            coeffs: [BiquadCoeffs::default(); 10],
-            state_l: [BiquadState::default(); 10],
-            state_r: [BiquadState::default(); 10],
-            normalize_enabled: false,
-            rms_env: 0.18,
-            norm_gain: 1.0,
-        };
-        dsp.recompute_coeffs();
-        dsp
-    }
-
-    pub fn update_eq(&mut self, enabled: bool, gains_db: [f32; 10]) {
-        let changed = self.gains_db != gains_db;
-        self.enabled = enabled;
-        if changed {
-            for i in 0..10 {
-                self.gains_db[i] = gains_db[i].clamp(-12.0, 12.0);
-            }
-            self.recompute_coeffs();
+            bands: Vec::with_capacity(10),
+            preamp: 1.0,
+            smooth_preamp: 1.0,
         }
     }
 
-    pub fn set_normalize(&mut self, enabled: bool) {
-        self.normalize_enabled = enabled;
-    }
-
-    pub fn reset_for_new_track(&mut self) {
-        self.rms_env = 0.18;
-        self.norm_gain = 1.0;
-    }
-
-    fn recompute_coeffs(&mut self) {
-        let sr = self.sample_rate;
-        let nyquist = sr * 0.47;
-        for (i, &freq) in EQ_BAND_FREQS.iter().enumerate() {
-            let db = self.gains_db[i];
-            if db.abs() < 0.05 || freq >= nyquist {
-                self.coeffs[i] = BiquadCoeffs::default();
+    pub fn update(&mut self, enabled: bool, gains_db: [f32; 10]) {
+        let gains_db = if enabled { gains_db.map(|g| g.clamp(-12.0, 12.0)) } else { [0.0; 10] };
+        if gains_db == self.gains_db {
+            return;
+        }
+        self.gains_db = gains_db;
+        self.bands.clear();
+        for (i, (&freq, &db)) in EQ_BAND_FREQS.iter().zip(&gains_db).enumerate() {
+            if db.abs() < MIN_BAND_DB || freq >= self.rate * 0.47 {
                 continue;
             }
-            if i == 0 {
-                self.coeffs[i] = low_shelf(sr, freq, db, 0.707);
-            } else if i == 9 {
-                self.coeffs[i] = high_shelf(sr, freq, db, 0.707);
-            } else {
-                self.coeffs[i] = peaking_eq(sr, freq, db, 1.41);
-            }
+            let db = f64::from(db);
+            let filter = match i {
+                0 => Biquad::shelf(self.rate, freq, db, false),
+                9 => Biquad::shelf(self.rate, freq, db, true),
+                _ => Biquad::peaking(self.rate, freq, db),
+            };
+            self.bands.push((filter, Default::default()));
         }
+        self.preamp = 1.0 / self.max_gain();
     }
 
-    /// Processes a single stereo frame in-place (zero heap allocations).
+    /// Lo máximo que amplifican todas las bandas juntas entre 20 Hz y 20 kHz (nunca menos de 1).
+    fn max_gain(&self) -> f64 {
+        const STEPS: i32 = 96;
+        (0..=STEPS)
+            .map(|i| 20.0 * 1000f64.powf(f64::from(i) / f64::from(STEPS)))
+            .take_while(|freq| *freq < self.rate / 2.0)
+            .map(|freq| {
+                let w = 2.0 * PI * freq / self.rate;
+                self.bands.iter().map(|(filter, _)| filter.gain_at(w)).product()
+            })
+            .fold(1.0, f64::max)
+    }
+
     #[inline]
-    pub fn process_frame(&mut self, mut l: f32, mut r: f32) -> (f32, f32) {
-        if self.enabled {
-            for i in 0..10 {
-                if self.gains_db[i].abs() >= 0.05 {
-                    let c = &self.coeffs[i];
-                    l = self.state_l[i].process(l, c);
-                    r = self.state_r[i].process(r, c);
-                }
-            }
+    pub fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
+        // De a poco, para que no se note un salto al mover una banda
+        self.smooth_preamp += (self.preamp - self.smooth_preamp) * 0.001;
+        let mut l = f64::from(l) * self.smooth_preamp;
+        let mut r = f64::from(r) * self.smooth_preamp;
+        for (filter, [left, right]) in &mut self.bands {
+            l = left.process(l, filter);
+            r = right.process(r, filter);
         }
-
-        if self.normalize_enabled {
-            // Smooth perceptual loudness leveling (~ -14 LUFS target, gentle attack/release)
-            let power = 0.5 * (l * l + r * r);
-            if power > 0.0001 {
-                let coeff = if power > self.rms_env * self.rms_env {
-                    0.00035 // ~60ms faster downward pull on loud masters
-                } else {
-                    0.00004 // ~500ms gentle recovery on quiet passages
-                };
-                let cur_rms = power.sqrt();
-                self.rms_env += (cur_rms - self.rms_env) * coeff;
-                let target_rms = 0.16; // Balanced YouTube Music / Spotify Normal loudness
-                let desired = (target_rms / self.rms_env.max(0.035)).clamp(0.35, 2.2);
-                self.norm_gain += (desired - self.norm_gain) * 0.0005;
-            }
-            l *= self.norm_gain;
-            r *= self.norm_gain;
-        }
-
-        // Transparent soft-clipper above 0.94 to protect headphones when boosting bass/EQ
-        (soft_limit(l), soft_limit(r))
+        (l as f32, r as f32)
     }
 }
 
+/// Redondea solo los picos por encima de 0,94. Va al final de todo, después del volumen:
+/// así no toca nada cuando el volumen ya dejó lugar de sobra.
 #[inline]
-fn soft_limit(x: f32) -> f32 {
-    let ax = x.abs();
-    if ax <= 0.94 {
+pub fn soft_limit(x: f32) -> f32 {
+    const KNEE: f32 = 0.94;
+    const ROOM: f32 = 1.0 - KNEE;
+    let excess = x.abs() - KNEE;
+    if excess <= 0.0 {
         x
     } else {
-        let sign = x.signum();
-        let excess = ax - 0.94;
-        sign * (0.94 + 0.06 * (excess / (0.06 + excess)))
+        (KNEE + ROOM * (excess / (ROOM + excess))).copysign(x)
     }
 }
 
-fn peaking_eq(sr: f32, freq: f32, gain_db: f32, q: f32) -> BiquadCoeffs {
-    let a = 10.0f32.powf(gain_db / 40.0);
-    let w0 = 2.0 * PI * freq / sr;
-    let cos_w0 = w0.cos();
-    let alpha = w0.sin() / (2.0 * q);
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let b0 = 1.0 + alpha * a;
-    let b1 = -2.0 * cos_w0;
-    let b2 = 1.0 - alpha * a;
-    let a0 = 1.0 + alpha / a;
-    let a1 = -2.0 * cos_w0;
-    let a2 = 1.0 - alpha / a;
-
-    BiquadCoeffs {
-        b0: b0 / a0,
-        b1: b1 / a0,
-        b2: b2 / a0,
-        a1: a1 / a0,
-        a2: a2 / a0,
+    /// Nivel de salida (en veces) de un tono puro, ya estabilizado.
+    fn tone_gain(eq: &mut Equalizer, freq: f64) -> f32 {
+        let mut peak = 0.0f32;
+        for i in 0..96_000 {
+            let x = (2.0 * PI * freq * f64::from(i) / 48_000.0).sin() as f32;
+            let (l, r) = eq.process(x, x);
+            assert_eq!(l, r);
+            if i > 48_000 {
+                peak = peak.max(l.abs());
+            }
+        }
+        peak
     }
-}
 
-fn low_shelf(sr: f32, freq: f32, gain_db: f32, s: f32) -> BiquadCoeffs {
-    let a = 10.0f32.powf(gain_db / 40.0);
-    let w0 = 2.0 * PI * freq / sr;
-    let cos_w0 = w0.cos();
-    let sin_w0 = w0.sin();
-    let alpha = (sin_w0 / 2.0) * ((a + 1.0 / a) * (1.0 / s - 1.0) + 2.0).max(0.0).sqrt();
-    let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
-
-    let b0 = a * ((a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha);
-    let b1 = 2.0 * a * ((a - 1.0) - (a + 1.0) * cos_w0);
-    let b2 = a * ((a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha);
-    let a0 = (a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha;
-    let a1 = -2.0 * ((a - 1.0) + (a + 1.0) * cos_w0);
-    let a2 = (a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha;
-
-    BiquadCoeffs {
-        b0: b0 / a0,
-        b1: b1 / a0,
-        b2: b2 / a0,
-        a1: a1 / a0,
-        a2: a2 / a0,
+    #[test]
+    fn flat_equalizer_does_not_touch_the_audio() {
+        let mut eq = Equalizer::new(48_000);
+        for bands in [(false, [6.0; 10]), (true, [0.0; 10])] {
+            eq.update(bands.0, bands.1);
+            assert_eq!(eq.process(0.987_654, -1.2), (0.987_654, -1.2));
+        }
     }
-}
 
-fn high_shelf(sr: f32, freq: f32, gain_db: f32, s: f32) -> BiquadCoeffs {
-    let a = 10.0f32.powf(gain_db / 40.0);
-    let w0 = 2.0 * PI * freq / sr;
-    let cos_w0 = w0.cos();
-    let sin_w0 = w0.sin();
-    let alpha = (sin_w0 / 2.0) * ((a + 1.0 / a) * (1.0 / s - 1.0) + 2.0).max(0.0).sqrt();
-    let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
+    #[test]
+    fn boosted_bands_never_exceed_the_original_level() {
+        let presets = [
+            [6.0, 5.0, 3.5, 1.5, 0.0, 0.0, 0.5, 1.0, 1.5, 2.0],
+            [2.5, 2.0, 1.0, 0.0, 0.0, -0.5, -1.0, -1.5, -2.5, -3.5],
+            [12.0; 10],
+        ];
+        for bands in presets {
+            let mut eq = Equalizer::new(48_000);
+            eq.update(true, bands);
+            let loudest = [20.0, 31.0, 45.0, 62.0, 125.0, 700.0, 1000.0, 5600.0, 16_000.0]
+                .map(|freq| tone_gain(&mut eq, freq))
+                .into_iter()
+                .fold(0.0, f32::max);
+            assert!((0.9..=1.01).contains(&loudest), "{bands:?}: {loudest}");
+        }
+    }
 
-    let b0 = a * ((a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha);
-    let b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cos_w0);
-    let b2 = a * ((a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha);
-    let a0 = (a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha;
-    let a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cos_w0);
-    let a2 = (a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha;
+    #[test]
+    fn bands_keep_their_relative_levels() {
+        let mut eq = Equalizer::new(48_000);
+        eq.update(true, [0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 0.0, 0.0, 0.0, 0.0]);
+        let db = 20.0 * (tone_gain(&mut eq, 1000.0) / tone_gain(&mut eq, 60.0)).log10();
+        assert!((db - 6.0).abs() < 0.2, "{db}");
+        eq.update(true, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -6.0]);
+        let db = 20.0 * (tone_gain(&mut eq, 20_000.0) / tone_gain(&mut eq, 1000.0)).log10();
+        assert!((db + 6.0).abs() < 1.0, "{db}");
+    }
 
-    BiquadCoeffs {
-        b0: b0 / a0,
-        b1: b1 / a0,
-        b2: b2 / a0,
-        a1: a1 / a0,
-        a2: a2 / a0,
+    #[test]
+    fn limiter_only_touches_the_peaks() {
+        assert_eq!(soft_limit(0.94), 0.94);
+        assert_eq!(soft_limit(-0.5), -0.5);
+        assert!(soft_limit(1.6) < 1.0 && soft_limit(1.6) > soft_limit(1.1));
+        assert_eq!(soft_limit(-1.3), -soft_limit(1.3));
     }
 }

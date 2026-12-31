@@ -6,22 +6,24 @@ pub mod downloader;
 pub mod flavor;
 pub mod jump_list;
 pub mod library;
+pub mod lyrics;
 pub mod media_keys;
 pub mod models;
-pub mod process;
 pub mod queue;
 pub mod taskbar_thumb;
 pub mod updater;
+pub mod util;
 pub mod webview_power;
 
-use crate::audio::engine::EngineInitOptions;
-use crate::audio::AudioEngine;
+use crate::audio::engine::{AudioSnapshot, EngineEvent, EngineInitOptions, MAX_CROSSFADE_SECS};
+use crate::audio::loudness::Loudness;
+use crate::audio::{AudioEngine, TrackSource, Transition};
 use crate::canvas::{
     attach_canvas_direct, export_canvases, probe_video, remove_exported_copy, trim_canvas_clip,
 };
 use crate::config::{
     AppConfig, detect_download_any, is_valid_ui_layout, is_valid_ui_palette, push_unique_dir,
-    set_download_any_audio_format,
+    same_dir, set_download_any_audio_format,
 };
 use crate::discord_rpc::DiscordRpc;
 use crate::downloader::{
@@ -29,14 +31,15 @@ use crate::downloader::{
     run_quick_download,
 };
 use crate::library::metadata::find_cached_cover;
-use crate::library::{FolderWatcher, LibraryStore};
+use crate::library::{FolderWatcher, LibraryStore, TrackAnalysis};
+use crate::lyrics::Lyrics;
 use crate::media_keys::OsMediaControls;
 use crate::taskbar_thumb::{TaskbarThumbToolbar, ThumbAction};
 use crate::models::{
-    CanvasExportSummary, CanvasTrimRequest, DownloadProgressEvent, LibrarySnapshot,
+    AudioSettings, CanvasExportSummary, CanvasTrimRequest, DownloadProgressEvent, LibrarySnapshot,
     PlaybackStatus, Playlist, PlaylistDownloadRequest, PlaylistDownloadSummary, PlaylistEntry,
-    PlaylistFailure, PlaylistInfo, QuickDownloadRequest, RepeatMode,
-    Track, UpdateCheckResult, VideoProbeInfo,
+    PlaylistFailure, PlaylistInfo, PreferencesPatch, QuickDownloadRequest, RepeatMode, Track,
+    UpdateCheckResult, VideoProbeInfo,
 };
 use crate::queue::PlayQueue;
 use http::{Response, StatusCode};
@@ -60,6 +63,7 @@ use tauri_plugin_dialog::DialogExt;
 pub struct AppState {
     config: Mutex<AppConfig>,
     library: Mutex<LibraryStore>,
+    analysis: TrackAnalysis,
     engine: Mutex<Option<AudioEngine>>,
     queue: Mutex<PlayQueue>,
     watcher: Mutex<Option<FolderWatcher>>,
@@ -88,6 +92,7 @@ impl AppState {
         Self {
             config: Mutex::new(cfg),
             library: Mutex::new(lib),
+            analysis: TrackAnalysis::load(),
             engine: Mutex::new(None),
             queue: Mutex::new(queue),
             watcher: Mutex::new(None),
@@ -115,12 +120,7 @@ impl AppState {
     }
 
     fn current_track_cloned(&self) -> Option<crate::models::Track> {
-        let tid = {
-            let q = self.queue.lock();
-            q.current_index
-                .and_then(|i| q.track_ids.get(i))
-                .cloned()
-        }?;
+        let tid = self.queue.lock().current_id().cloned()?;
         self.library.lock().get_track(&tid).cloned()
     }
 
@@ -140,57 +140,61 @@ impl AppState {
         }
     }
 
-    fn playback_status(&self) -> PlaybackStatus {
-        let seq = self.playback_seq.fetch_add(1, Ordering::AcqRel);
-        let q = self.queue.lock();
-        let track_id = q
-            .current_index
-            .and_then(|i| q.track_ids.get(i))
-            .cloned();
-        let queue_vec = q.track_ids.clone();
-        let queue_index = q.current_index;
-        let shuffle = q.shuffle();
-        let repeat_mode = q.repeat_mode;
-        drop(q);
+    /// Avisa a Windows, a Discord y a las ventanas cómo quedó la reproducción.
+    fn announce(&self, is_playing: bool, position_secs: f64) -> PlaybackStatus {
+        if let Some(ref mut mc) = *self.media_controls.lock() {
+            mc.update_playback(is_playing, position_secs);
+        }
+        self.sync_discord(is_playing, position_secs);
+        self.emit_playback()
+    }
 
-        if let Some(ref engine) = *self.engine.lock() {
-            let snap = engine.snapshot();
-            PlaybackStatus {
-                seq,
-                track_id,
-                is_playing: snap.is_playing,
-                position_secs: snap.position_secs,
-                duration_secs: snap.duration_secs,
-                volume: snap.volume,
-                muted: snap.muted,
-                shuffle,
-                repeat_mode,
-                queue: queue_vec,
-                queue_index,
-                rms_left: snap.rms_left,
-                rms_right: snap.rms_right,
-                sample_rate: snap.sample_rate,
-                codec_active: snap.codec_active,
-            }
-        } else {
+    fn position(&self) -> f64 {
+        self.engine.lock().as_ref().map_or(0.0, |e| e.snapshot().position_secs)
+    }
+
+    fn is_playing(&self) -> bool {
+        self.engine.lock().as_ref().is_some_and(|e| e.is_playing_fast())
+    }
+
+    fn playback_status(&self) -> PlaybackStatus {
+        self.status(true)
+    }
+
+    fn status(&self, with_queue: bool) -> PlaybackStatus {
+        let seq = self.playback_seq.fetch_add(1, Ordering::AcqRel);
+        let window_in_front = webview_power::main_in_front();
+        let (track_id, queue, queue_index, shuffle, repeat_mode) = {
+            let q = self.queue.lock();
+            (
+                q.current_id().cloned(),
+                with_queue.then(|| q.track_ids.clone()),
+                q.current_index,
+                q.shuffle(),
+                q.repeat_mode,
+            )
+        };
+        let snap = self.engine.lock().as_ref().map(|e| e.snapshot()).unwrap_or_else(|| {
             let cfg = self.config.lock();
-            PlaybackStatus {
-                seq,
-                track_id,
-                is_playing: false,
-                position_secs: 0.0,
-                duration_secs: 0.0,
-                volume: cfg.volume,
-                muted: cfg.muted,
-                shuffle,
-                repeat_mode,
-                queue: queue_vec,
-                queue_index,
-                rms_left: 0.0,
-                rms_right: 0.0,
-                sample_rate: 48_000,
-                codec_active: None,
-            }
+            AudioSnapshot { volume: cfg.volume, muted: cfg.muted, ..Default::default() }
+        });
+        PlaybackStatus {
+            seq,
+            track_id,
+            is_playing: snap.is_playing,
+            position_secs: snap.position_secs,
+            duration_secs: snap.duration_secs,
+            volume: snap.volume,
+            muted: snap.muted,
+            shuffle,
+            repeat_mode,
+            queue,
+            queue_index,
+            rms_left: snap.rms_left,
+            rms_right: snap.rms_right,
+            sample_rate: snap.sample_rate,
+            codec_active: snap.codec_active,
+            window_in_front,
         }
     }
 
@@ -205,69 +209,17 @@ impl AppState {
         status
     }
 
-    /// Lightweight continuous playback tick: avoids cloning & JSON-serializing the full
-    /// track queue Vec<String>, and emits ONLY to currently visible window(s)!
-    fn emit_playback_tick_light(&self, send_main: bool, send_tray: bool) -> f64 {
-        #[derive(serde::Serialize)]
-        struct PlaybackLightTick {
-            seq: u64,
-            window_in_front: bool,
-            track_id: Option<String>,
-            is_playing: bool,
-            position_secs: f64,
-            duration_secs: f64,
-            volume: f32,
-            muted: bool,
-            shuffle: bool,
-            repeat_mode: RepeatMode,
-            queue_index: Option<usize>,
-            rms_left: f32,
-            rms_right: f32,
-            sample_rate: u32,
-            codec_active: Option<String>,
-        }
-
-        let seq = self.playback_seq.fetch_add(1, Ordering::AcqRel);
-        let (track_id, queue_index, shuffle, repeat_mode) = {
-            let q = self.queue.lock();
-            (
-                q.current_index.and_then(|i| q.track_ids.get(i)).cloned(),
-                q.current_index,
-                q.shuffle(),
-                q.repeat_mode,
-            )
-        };
-
-        let Some(snap) = self.engine.lock().as_ref().map(|e| e.snapshot()) else {
-            return 0.0;
-        };
-        let pos = snap.position_secs;
-        let tick = PlaybackLightTick {
-            seq,
-            window_in_front: webview_power::main_in_front(),
-            track_id,
-            is_playing: snap.is_playing,
-            position_secs: pos,
-            duration_secs: snap.duration_secs,
-            volume: snap.volume,
-            muted: snap.muted,
-            shuffle,
-            repeat_mode,
-            queue_index,
-            rms_left: snap.rms_left,
-            rms_right: snap.rms_right,
-            sample_rate: snap.sample_rate,
-            codec_active: snap.codec_active,
-        };
+    /// Aviso periódico: sin la cola, que puede ser larga, y solo a las ventanas que se ven.
+    fn emit_playback_tick(&self, to_main: bool, to_tray: bool) -> f64 {
+        let status = self.status(false);
         if let Some(ref handle) = *self.app_handle.lock() {
-            if send_main {
-                let _ = handle.emit_to("main", "playback-tick", &tick);
-            }
-            if send_tray {
-                let _ = handle.emit_to("tray-menu", "playback-tick", &tick);
+            for (label, wanted) in [("main", to_main), ("tray-menu", to_tray)] {
+                if wanted {
+                    let _ = handle.emit_to(label, "playback-tick", &status);
+                }
             }
         }
-        pos
+        status.position_secs
     }
 
     /// Pares (video, canción) de los Canvas. Con `only_own` deja afuera los que ya se
@@ -303,6 +255,7 @@ impl AppState {
 
     /// Avisa a las ventanas que cambió la biblioteca y devuelve cómo quedó.
     fn publish_library(&self) -> LibrarySnapshot {
+        self.analysis.notify();
         let snap = self.library_snapshot();
         if let Some(ref handle) = *self.app_handle.lock() {
             let _ = handle.emit("library-updated", &snap);
@@ -320,11 +273,38 @@ impl AppState {
         self.sync_music_canvases();
     }
 
+    /// Vuelve a leer las carpetas de música.
+    fn rescan(&self) {
+        let cfg = self.config.lock().clone();
+        self.library.lock().rescan(&cfg);
+    }
+
+    /// Lo mismo, cuando además cambió qué carpetas mirar.
+    fn reload_folders(self: &Arc<Self>) -> LibrarySnapshot {
+        self.rescan();
+        self.rebuild_watcher();
+        self.analysis.notify();
+        self.library_snapshot()
+    }
+
+    /// Prepara la canción con su volumen parejo y, si se eligió, sin silencios en las puntas.
+    fn source_for(&self, track: &Track) -> TrackSource {
+        let measured = self.analysis.get(track);
+        let audible = measured.filter(|_| self.config.lock().skip_silence);
+        TrackSource {
+            path: PathBuf::from(&track.path),
+            label: track.quality_badge.clone(),
+            duration_secs: track.duration_secs,
+            gain: Loudness::gain(measured.as_ref()),
+            start_secs: audible.map_or(0.0, |m| m.start_secs),
+            end_secs: audible.map(|m| m.end_secs),
+        }
+    }
+
     fn start_track_at_index(
         &self,
         index: usize,
-        auto_play: bool,
-        allow_crossfade: bool,
+        transition: Transition,
     ) -> Result<PlaybackStatus, String> {
         let track_id = {
             let mut q = self.queue.lock();
@@ -344,30 +324,16 @@ impl AppState {
 
         if let Some(ref engine) = *self.engine.lock() {
             engine
-                .load_and_play(
-                    Path::new(&track.path),
-                    track.quality_badge.clone(),
-                    track.duration_secs,
-                    auto_play,
-                    allow_crossfade,
-                )
+                .load_and_play(self.source_for(&track), transition)
                 .map_err(|e| format!("{e:#}"))?;
         } else {
             return Err("Motor de audio no inicializado".to_string());
         }
 
         if let Some(ref mut mc) = *self.media_controls.lock() {
-            mc.update_track(&track, auto_play, 0.0);
+            mc.update_track(&track, true, 0.0);
         }
-        self.discord_rpc.update(
-            track.title,
-            track.artist,
-            track.album,
-            track.codec,
-            auto_play,
-            0.0,
-            track.duration_secs,
-        );
+        self.sync_discord(true, 0.0);
         self.refresh_jump_list();
 
         Ok(self.emit_playback())
@@ -386,7 +352,7 @@ impl AppState {
         let known = self.queue.lock().track_ids.iter().any(|id| id == track_id);
         let list = (!known).then(|| self.library.lock().track_ids());
         let idx = self.queue.lock().select(track_id, list);
-        let _ = self.start_track_at_index(idx, true, false);
+        let _ = self.start_track_at_index(idx, Transition::Cut);
     }
 
     fn show_main_window(app: &AppHandle) {
@@ -409,69 +375,57 @@ impl AppState {
             let _ = app.emit("tray-menu-refresh", ());
             return;
         }
-        if let Some(act) = cmd.strip_prefix("action:") {
-            match act {
-                "toggle" => {
-                    self.toggle_play_pause_inner();
-                    let _ = app.emit("tray-menu-refresh", ());
-                }
-                "next" => {
-                    self.advance_track(false);
-                    let _ = app.emit("tray-menu-refresh", ());
-                }
-                "prev" => {
-                    self.previous_track();
-                    let _ = app.emit("tray-menu-refresh", ());
-                }
-                "vinyl" => {
-                    Self::show_main_window(app);
-                    let _ = app.emit("app-command", "open-vinyl");
-                }
-                "mini" => {
-                    Self::show_main_window(app);
-                    let _ = app.emit("app-command", "toggle-mini");
-                }
-                "settings" => {
-                    Self::show_main_window(app);
-                    let _ = app.emit("app-command", "nav:settings");
-                }
-                "home" => {
-                    Self::show_main_window(app);
-                    let _ = app.emit("app-command", "nav:home");
-                }
-                "songs" => {
-                    Self::show_main_window(app);
-                    let _ = app.emit("app-command", "nav:songs");
-                }
-                "liked" => {
-                    Self::show_main_window(app);
-                    let _ = app.emit("app-command", "nav:liked");
-                }
-                "stats" => {
-                    Self::show_main_window(app);
-                    let _ = app.emit("app-command", "nav:stats");
-                }
-                _ => Self::show_main_window(app),
+        let Some(action) = cmd.strip_prefix("action:") else {
+            return;
+        };
+        match action {
+            "toggle" => {
+                self.toggle_play_pause_inner();
             }
+            "next" => {
+                self.advance_track(Transition::Skip);
+            }
+            "prev" => {
+                self.previous_track();
+            }
+            "vinyl" | "mini" | "home" | "songs" | "liked" | "stats" | "settings" => {
+                Self::show_main_window(app);
+                let ui_command = match action {
+                    "vinyl" => "open-vinyl".to_string(),
+                    "mini" => "toggle-mini".to_string(),
+                    view => format!("nav:{view}"),
+                };
+                let _ = app.emit("app-command", ui_command);
+                return;
+            }
+            _ => return Self::show_main_window(app),
         }
+        let _ = app.emit("tray-menu-refresh", ());
     }
 
-    fn advance_track(&self, from_auto_end: bool) -> PlaybackStatus {
-        let next_idx = self.queue.lock().next_index(from_auto_end);
-
+    /// Pasa a la canción siguiente. Al final de la cola, si la actual está terminando sola se
+    /// la deja sonar hasta el final (después avisa `EngineEvent::Finished`).
+    fn advance_track(&self, transition: Transition) -> PlaybackStatus {
+        let natural = transition == Transition::Natural;
+        let next_idx = self.queue.lock().next_index(natural);
         if let Some(idx) = next_idx {
-            if let Ok(status) = self.start_track_at_index(idx, true, true) {
+            if let Ok(status) = self.start_track_at_index(idx, transition) {
                 return status;
             }
-        } else {
-            if let Some(ref engine) = *self.engine.lock() {
-                engine.stop();
-            }
-            if let Some(ref mut mc) = *self.media_controls.lock() {
-                mc.set_stopped();
-            }
-            self.discord_rpc.clear();
+        } else if !natural {
+            return self.stop_playback();
         }
+        self.emit_playback()
+    }
+
+    fn stop_playback(&self) -> PlaybackStatus {
+        if let Some(ref engine) = *self.engine.lock() {
+            engine.stop();
+        }
+        if let Some(ref mut mc) = *self.media_controls.lock() {
+            mc.set_stopped();
+        }
+        self.discord_rpc.clear();
         self.emit_playback()
     }
 
@@ -490,25 +444,14 @@ impl AppState {
     }
 
     fn previous_track(&self) -> PlaybackStatus {
-        let pos = self
-            .engine
-            .lock()
-            .as_ref()
-            .map(|e| e.snapshot().position_secs)
-            .unwrap_or(0.0);
-
-        if pos > 3.0 {
-            if let Some(ref engine) = *self.engine.lock() {
-                engine.seek(0.0);
-            }
-            self.sync_discord(true, 0.0);
-            return self.emit_playback();
+        if self.position() > 3.0 {
+            return self.seek(0.0);
         }
 
         let prev_idx = self.queue.lock().previous_index();
 
         if let Some(idx) = prev_idx
-            && let Ok(status) = self.start_track_at_index(idx, true, false)
+            && let Ok(status) = self.start_track_at_index(idx, Transition::Cut)
         {
             return status;
         }
@@ -520,7 +463,7 @@ impl AppState {
         if !has_current {
             let has_any = !self.queue.lock().track_ids.is_empty();
             if has_any
-                && let Ok(status) = self.start_track_at_index(0, true, false)
+                && let Ok(status) = self.start_track_at_index(0, Transition::Cut)
             {
                 return status;
             }
@@ -532,12 +475,25 @@ impl AppState {
         } else {
             (false, 0.0)
         };
+        self.announce(now_playing, pos)
+    }
 
-        if let Some(ref mut mc) = *self.media_controls.lock() {
-            mc.update_playback(now_playing, pos);
+    fn set_playing(&self, playing: bool) -> PlaybackStatus {
+        let playing = self.engine.lock().as_ref().is_some_and(|engine| {
+            if playing {
+                return engine.play();
+            }
+            engine.pause();
+            false
+        });
+        self.announce(playing, self.position())
+    }
+
+    fn seek(&self, position_secs: f64) -> PlaybackStatus {
+        if let Some(ref engine) = *self.engine.lock() {
+            engine.seek(position_secs);
         }
-        self.sync_discord(now_playing, pos);
-        self.emit_playback()
+        self.announce(self.is_playing(), position_secs)
     }
 
     fn rebuild_watcher(self: &Arc<Self>) {
@@ -545,8 +501,7 @@ impl AppState {
         let weak = Arc::downgrade(self);
         let watcher = FolderWatcher::start(&folders, move || {
             if let Some(state) = weak.upgrade() {
-                let cfg = state.config.lock().clone();
-                state.library.lock().rescan(&cfg);
+                state.rescan();
                 state.emit_library();
             }
         })
@@ -564,12 +519,7 @@ fn get_library(state: State<'_, Arc<AppState>>) -> LibrarySnapshot {
 
 #[tauri::command]
 fn rescan_library(state: State<'_, Arc<AppState>>) -> LibrarySnapshot {
-    let cfg = state.config.lock().clone();
-    let mut lib = state.library.lock();
-    lib.rescan(&cfg);
-    let snap = lib.snapshot(&cfg, AppState::media_base_url());
-    drop(lib);
-
+    let snap = state.reload_folders();
     let mut q = state.queue.lock();
     if q.track_ids.is_empty() {
         q.fill(snap.tracks.iter().map(|t| t.id.clone()).collect());
@@ -599,32 +549,17 @@ async fn add_music_folder(
         cfg.save();
     }
 
-    let cfg = state.config.lock().clone();
-    state.library.lock().rescan(&cfg);
-    state.rebuild_watcher();
-    Ok(Some(state.library_snapshot()))
+    Ok(Some(state.reload_folders()))
 }
 
 #[tauri::command]
 fn remove_music_folder(state: State<'_, Arc<AppState>>, folder: String) -> LibrarySnapshot {
-    let norm = folder
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_lowercase();
     {
         let mut cfg = state.config.lock();
-        cfg.folders.retain(|f| {
-            f.replace('/', "\\")
-                .trim_end_matches('\\')
-                .to_lowercase()
-                != norm
-        });
+        cfg.folders.retain(|f| !same_dir(f, &folder));
         cfg.save();
     }
-    let cfg = state.config.lock().clone();
-    state.library.lock().rescan(&cfg);
-    state.rebuild_watcher();
-    state.library_snapshot()
+    state.reload_folders()
 }
 
 // ======================= Playback, Queue & Audio DSP Commands =======================
@@ -636,7 +571,7 @@ fn play_track(
     queue_ids: Option<Vec<String>>,
 ) -> Result<PlaybackStatus, String> {
     let target_idx = state.queue.lock().select(&track_id, queue_ids);
-    state.start_track_at_index(target_idx, true, false)
+    state.start_track_at_index(target_idx, Transition::Cut)
 }
 
 #[tauri::command]
@@ -646,7 +581,7 @@ fn toggle_play_pause(state: State<'_, Arc<AppState>>) -> PlaybackStatus {
 
 #[tauri::command]
 fn next_track(state: State<'_, Arc<AppState>>) -> PlaybackStatus {
-    state.advance_track(false)
+    state.advance_track(Transition::Skip)
 }
 
 #[tauri::command]
@@ -656,19 +591,7 @@ fn prev_track(state: State<'_, Arc<AppState>>) -> PlaybackStatus {
 
 #[tauri::command]
 fn seek_to(state: State<'_, Arc<AppState>>, position_secs: f64) -> PlaybackStatus {
-    if let Some(ref engine) = *state.engine.lock() {
-        engine.seek(position_secs);
-    }
-    let playing = state
-        .engine
-        .lock()
-        .as_ref()
-        .is_some_and(|e| e.is_playing_fast());
-    if let Some(ref mut mc) = *state.media_controls.lock() {
-        mc.update_playback(playing, position_secs);
-    }
-    state.sync_discord(playing, position_secs);
-    state.emit_playback()
+    state.seek(position_secs)
 }
 
 #[tauri::command]
@@ -718,39 +641,38 @@ fn cycle_repeat(state: State<'_, Arc<AppState>>) -> PlaybackStatus {
 }
 
 #[tauri::command]
-fn set_audio_dsp(
-    state: State<'_, Arc<AppState>>,
-    eq_enabled: bool,
-    eq_preset: String,
-    eq_bands: Vec<f32>,
-    loudness_normalize: bool,
-    crossfade_secs: u8,
-) -> AppConfig {
-    let mut bands = [0.0f32; 10];
-    for (i, val) in eq_bands.into_iter().take(10).enumerate() {
-        bands[i] = val.clamp(-12.0, 12.0);
-    }
-    let cf = crossfade_secs.min(8);
-
+fn set_audio_dsp(state: State<'_, Arc<AppState>>, settings: AudioSettings) {
+    let bands = settings.eq_bands.map(|db| db.clamp(-12.0, 12.0));
+    let crossfade_secs = settings.crossfade_secs.min(MAX_CROSSFADE_SECS);
     if let Some(ref engine) = *state.engine.lock() {
-        engine.set_dsp(eq_enabled, bands, loudness_normalize);
-        engine.set_crossfade_secs(cf);
+        engine.set_dsp(settings.eq_enabled, bands, settings.loudness_normalize);
+        engine.set_crossfade_secs(crossfade_secs);
     }
 
     let mut cfg = state.config.lock();
-    cfg.eq_enabled = eq_enabled;
-    cfg.eq_preset = eq_preset;
+    cfg.eq_enabled = settings.eq_enabled;
+    cfg.eq_preset = settings.eq_preset;
     cfg.eq_bands = bands;
-    cfg.loudness_normalize = loudness_normalize;
-    cfg.crossfade_secs = cf;
+    cfg.loudness_normalize = settings.loudness_normalize;
+    cfg.crossfade_secs = crossfade_secs;
+    cfg.skip_silence = settings.skip_silence;
     cfg.save();
-    cfg.clone()
+}
+
+/// Nivel de cada banda de lo que está sonando (0 a 255), para el visualizador.
+#[tauri::command]
+fn get_spectrum(state: State<'_, Arc<AppState>>) -> Vec<u8> {
+    state.engine.lock().as_ref().map(|e| e.spectrum()).unwrap_or_default()
 }
 
 #[tauri::command]
-fn add_to_queue(state: State<'_, Arc<AppState>>, track_id: String) -> PlaybackStatus {
-    state.queue.lock().push(track_id);
-    state.playback_status()
+async fn get_lyrics(state: State<'_, Arc<AppState>>, track_id: String) -> Result<Lyrics, String> {
+    let track = state.library.lock().get_track(&track_id).cloned().ok_or("Canción no encontrada")?;
+    let online = state.config.lock().online_lyrics;
+    tauri::async_runtime::spawn_blocking(move || lyrics::find(&track, online))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -850,19 +772,6 @@ fn rename_playlist(
 }
 
 #[tauri::command]
-fn add_track_to_playlist(
-    state: State<'_, Arc<AppState>>,
-    playlist_id: String,
-    track_id: String,
-) {
-    state
-        .library
-        .lock()
-        .add_track_to_playlist(&playlist_id, &track_id);
-    state.emit_library();
-}
-
-#[tauri::command]
 fn add_tracks_to_playlist(
     state: State<'_, Arc<AppState>>,
     playlist_id: String,
@@ -874,19 +783,6 @@ fn add_tracks_to_playlist(
         .add_tracks_to_playlist(&playlist_id, &track_ids);
     state.emit_library();
     added
-}
-
-#[tauri::command]
-fn remove_track_from_playlist(
-    state: State<'_, Arc<AppState>>,
-    playlist_id: String,
-    track_id: String,
-) {
-    state
-        .library
-        .lock()
-        .remove_track_from_playlist(&playlist_id, &track_id);
-    state.emit_library();
 }
 
 #[tauri::command]
@@ -1445,89 +1341,43 @@ fn get_config(state: State<'_, Arc<AppState>>) -> AppConfig {
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 fn update_preferences(
     state: State<'_, Arc<AppState>>,
-    auto_match_canvas_by_id: Option<bool>,
-    canvas_in_music_folder: Option<bool>,
-    sync_download_any_folder: Option<bool>,
-    show_canvas_panel: Option<bool>,
-    ui_theme: Option<String>,
-    ui_layout: Option<String>,
-    ui_palette: Option<String>,
-    auto_check_updates: Option<bool>,
-    minimize_to_tray: Option<bool>,
-    discord_rpc_enabled: Option<bool>,
+    patch: PreferencesPatch,
 ) -> LibrarySnapshot {
-    let mut needs_rescan = false;
+    let needs_rescan =
+        patch.auto_match_canvas_by_id.is_some() || patch.sync_download_any_folder.is_some();
     {
+        fn set<T>(target: &mut T, value: Option<T>) {
+            if let Some(value) = value {
+                *target = value;
+            }
+        }
         let mut cfg = state.config.lock();
-        if let Some(v) = auto_match_canvas_by_id {
-            cfg.auto_match_canvas_by_id = v;
-            needs_rescan = true;
-        }
-        if let Some(v) = canvas_in_music_folder {
-            cfg.canvas_in_music_folder = v;
-        }
-        if let Some(v) = sync_download_any_folder {
-            cfg.sync_download_any_folder = v;
-            needs_rescan = true;
-            if v {
-                let da = detect_download_any();
-                if let Some(dir) = da.output_dir {
-                    push_unique_dir(&mut cfg.folders, &dir);
-                }
-            }
-        }
-        if let Some(v) = show_canvas_panel {
-            cfg.show_canvas_panel = v;
-        }
-        if let Some(theme) = ui_theme
-            && matches!(
-                theme.as_str(),
-                "spotify" | "apple-glass" | "tidal-hifi" | "canvas-focus" | "vinyl-retro"
-            )
+        set(&mut cfg.auto_match_canvas_by_id, patch.auto_match_canvas_by_id);
+        set(&mut cfg.canvas_in_music_folder, patch.canvas_in_music_folder);
+        set(&mut cfg.sync_download_any_folder, patch.sync_download_any_folder);
+        set(&mut cfg.show_canvas_panel, patch.show_canvas_panel);
+        set(&mut cfg.ui_layout, patch.ui_layout.filter(|l| is_valid_ui_layout(l)));
+        set(&mut cfg.ui_palette, patch.ui_palette.filter(|p| is_valid_ui_palette(p)));
+        set(&mut cfg.auto_check_updates, patch.auto_check_updates);
+        set(&mut cfg.minimize_to_tray, patch.minimize_to_tray);
+        set(&mut cfg.discord_rpc_enabled, patch.discord_rpc_enabled);
+        set(&mut cfg.online_lyrics, patch.online_lyrics);
+        if patch.sync_download_any_folder == Some(true)
+            && let Some(dir) = detect_download_any().output_dir
         {
-            cfg.ui_theme = theme;
-        }
-        if let Some(layout) = ui_layout
-            && is_valid_ui_layout(&layout)
-        {
-            cfg.ui_layout = layout;
-        }
-        if let Some(palette) = ui_palette
-            && is_valid_ui_palette(&palette)
-        {
-            cfg.ui_palette = palette;
-        }
-        if let Some(v) = auto_check_updates {
-            cfg.auto_check_updates = v;
-        }
-        if let Some(v) = minimize_to_tray {
-            cfg.minimize_to_tray = v;
-        }
-        if let Some(v) = discord_rpc_enabled {
-            cfg.discord_rpc_enabled = v;
-            state.discord_rpc.set_enabled(v);
-            if v {
-                let snap = state
-                    .engine
-                    .lock()
-                    .as_ref()
-                    .map(|e| (e.is_playing_fast(), e.snapshot().position_secs));
-                if let Some((playing, pos)) = snap {
-                    state.sync_discord(playing, pos);
-                }
-            }
+            push_unique_dir(&mut cfg.folders, &dir);
         }
         cfg.save();
     }
-    let cfg = state.config.lock().clone();
-    if needs_rescan {
-        state.library.lock().rescan(&cfg);
-        state.rebuild_watcher();
+    if let Some(enabled) = patch.discord_rpc_enabled {
+        state.discord_rpc.set_enabled(enabled);
+        if enabled {
+            state.sync_discord(state.is_playing(), state.position());
+        }
     }
-    state.library_snapshot()
+    if needs_rescan { state.reload_folders() } else { state.library_snapshot() }
 }
 
 #[tauri::command]
@@ -1760,40 +1610,24 @@ fn track_to_tray_item(t: &Track) -> TrayMenuTrackItem {
 
 #[tauri::command]
 fn get_tray_menu_data(state: State<'_, Arc<AppState>>) -> TrayMenuPayload {
-    let (is_playing, position_secs, duration_secs) = state
-        .engine
-        .lock()
-        .as_ref()
-        .map(|e| {
-            let s = e.snapshot();
-            (s.is_playing, s.position_secs, s.duration_secs)
-        })
-        .unwrap_or((false, 0.0, 0.0));
-    let (cur_id, shuffle, repeat_mode) = {
-        let q = state.queue.lock();
-        (
-            q.current_index.and_then(|i| q.track_ids.get(i)).cloned(),
-            q.shuffle(),
-            q.repeat_mode,
-        )
-    };
+    let status = state.status(false);
     let ui_palette = state.config.lock().ui_palette.clone();
     let pinned = state.tray_pinned.load(Ordering::Acquire);
 
     let (current_track, fallback_dur, recent) = {
         let lib = state.library.lock();
-        let cur_t = cur_id.as_deref().and_then(|cid| lib.get_track(cid));
+        let cur_t = status.track_id.as_deref().and_then(|id| lib.get_track(id));
         let dur = cur_t.map(|t| t.duration_secs).unwrap_or(0.0);
         (cur_t.map(track_to_tray_item), dur, lib.recent_tracks(5))
     };
 
     TrayMenuPayload {
         current_track,
-        is_playing,
-        position_secs,
-        duration_secs: if duration_secs > 0.0 { duration_secs } else { fallback_dur },
-        shuffle,
-        repeat_mode,
+        is_playing: status.is_playing,
+        position_secs: status.position_secs,
+        duration_secs: if status.duration_secs > 0.0 { status.duration_secs } else { fallback_dur },
+        shuffle: status.shuffle,
+        repeat_mode: status.repeat_mode,
         pinned,
         recent_tracks: recent.iter().map(track_to_tray_item).collect(),
         ui_palette,
@@ -1836,18 +1670,8 @@ fn tray_menu_action(
                 let _ = app.emit("tray-menu-refresh", ());
             }
         }
-        "toggle" => {
-            state.toggle_play_pause_inner();
-            let _ = app.emit("tray-menu-refresh", ());
-        }
-        "next" => {
-            state.advance_track(false);
-            let _ = app.emit("tray-menu-refresh", ());
-        }
-        "prev" => {
-            state.previous_track();
-            let _ = app.emit("tray-menu-refresh", ());
-        }
+        "toggle" | "next" | "prev" | "home" | "songs" | "liked" | "stats" | "settings" | "vinyl"
+        | "mini" => state.handle_external_command(&app, &format!("action:{action}")),
         "shuffle" => {
             state.toggle_shuffle();
             state.emit_playback();
@@ -1858,13 +1682,6 @@ fn tray_menu_action(
             state.emit_playback();
             let _ = app.emit("tray-menu-refresh", ());
         }
-        "nav_home" => state.handle_external_command(&app, "action:home"),
-        "nav_songs" => state.handle_external_command(&app, "action:songs"),
-        "nav_liked" => state.handle_external_command(&app, "action:liked"),
-        "nav_stats" => state.handle_external_command(&app, "action:stats"),
-        "nav_settings" => state.handle_external_command(&app, "action:settings"),
-        "open_vinyl" => state.handle_external_command(&app, "action:vinyl"),
-        "toggle_mini" => state.handle_external_command(&app, "action:mini"),
         "quit" => {
             state.quitting.store(true, Ordering::Release);
             state.discord_rpc.clear();
@@ -2039,7 +1856,7 @@ pub fn run() {
                     webview_power::sync(window.app_handle());
                     let _ = window.emit("window-power-state", *focused);
                     if *focused {
-                        win_event_state.emit_playback_tick_light(true, false);
+                        win_event_state.emit_playback_tick(true, false);
                     }
                 }
                 WindowEvent::CloseRequested { api, .. } => {
@@ -2100,10 +1917,14 @@ pub fn run() {
                 }
             };
             let ended_state = Arc::downgrade(&setup_state);
-            match AudioEngine::new(init_opts, move || {
-                if let Some(st) = ended_state.upgrade() {
-                    st.advance_track(true);
-                }
+            match AudioEngine::new(init_opts, move |event| {
+                let Some(st) = ended_state.upgrade() else {
+                    return;
+                };
+                match event {
+                    EngineEvent::NearEnd => st.advance_track(Transition::Natural),
+                    EngineEvent::Finished => st.stop_playback(),
+                };
             }) {
                 Ok(engine) => {
                     *setup_state.engine.lock() = Some(engine);
@@ -2114,6 +1935,17 @@ pub fn run() {
             }
 
             setup_state.rebuild_watcher();
+
+            let analysis_state = Arc::downgrade(&setup_state);
+            std::thread::Builder::new()
+                .name("play-any-analysis".to_string())
+                .spawn(move || {
+                    let Some(state) = analysis_state.upgrade() else {
+                        return;
+                    };
+                    state.analysis.run(|| state.library.lock().tracks.clone());
+                })
+                .ok();
 
             #[cfg(windows)]
             let hwnd = app
@@ -2136,7 +1968,7 @@ pub fn run() {
                         st.toggle_play_pause_inner();
                     }
                     ThumbAction::Next => {
-                        st.advance_track(false);
+                        st.advance_track(Transition::Skip);
                     }
                 }
             });
@@ -2148,67 +1980,15 @@ pub fn run() {
                     return;
                 };
                 match event {
-                    MediaControlEvent::Play => {
-                        let (playing, pos) = if let Some(ref eng) = *st.engine.lock() {
-                            let ok = eng.play();
-                            (ok, eng.snapshot().position_secs)
-                        } else {
-                            (false, 0.0)
-                        };
-                        if let Some(ref mut mc) = *st.media_controls.lock() {
-                            mc.update_playback(playing, pos);
-                        }
-                        st.sync_discord(playing, pos);
-                        st.emit_playback();
-                    }
-                    MediaControlEvent::Pause => {
-                        let pos = if let Some(ref eng) = *st.engine.lock() {
-                            eng.pause();
-                            eng.snapshot().position_secs
-                        } else {
-                            0.0
-                        };
-                        if let Some(ref mut mc) = *st.media_controls.lock() {
-                            mc.update_playback(false, pos);
-                        }
-                        st.sync_discord(false, pos);
-                        st.emit_playback();
-                    }
-                    MediaControlEvent::Toggle => {
-                        st.toggle_play_pause_inner();
-                    }
-                    MediaControlEvent::Next => {
-                        st.advance_track(false);
-                    }
-                    MediaControlEvent::Previous => {
-                        st.previous_track();
-                    }
-                    MediaControlEvent::SetPosition(pos) => {
-                        let target = pos.0.as_secs_f64();
-                        let playing = if let Some(ref eng) = *st.engine.lock() {
-                            eng.seek(target);
-                            eng.is_playing_fast()
-                        } else {
-                            false
-                        };
-                        if let Some(ref mut mc) = *st.media_controls.lock() {
-                            mc.update_playback(playing, target);
-                        }
-                        st.sync_discord(playing, target);
-                        st.emit_playback();
-                    }
-                    MediaControlEvent::Stop => {
-                        if let Some(ref eng) = *st.engine.lock() {
-                            eng.stop();
-                        }
-                        if let Some(ref mut mc) = *st.media_controls.lock() {
-                            mc.set_stopped();
-                        }
-                        st.discord_rpc.clear();
-                        st.emit_playback();
-                    }
-                    _ => {}
-                }
+                    MediaControlEvent::Play => st.set_playing(true),
+                    MediaControlEvent::Pause => st.set_playing(false),
+                    MediaControlEvent::Toggle => st.toggle_play_pause_inner(),
+                    MediaControlEvent::Next => st.advance_track(Transition::Skip),
+                    MediaControlEvent::Previous => st.previous_track(),
+                    MediaControlEvent::SetPosition(pos) => st.seek(pos.0.as_secs_f64()),
+                    MediaControlEvent::Stop => st.stop_playback(),
+                    _ => return,
+                };
             });
             *setup_state.media_controls.lock() = controls;
 
@@ -2225,12 +2005,7 @@ pub fn run() {
                         if let Some(app) = app {
                             webview_power::sync(&app);
                         }
-                        let playing = st
-                            .engine
-                            .lock()
-                            .as_ref()
-                            .is_some_and(|e| e.is_playing_fast());
-                        if playing {
+                        if st.is_playing() {
                             let main_vis = webview_power::main_shown();
                             let tray_vis = webview_power::tray_menu_shown();
                             let focused = webview_power::main_in_front();
@@ -2249,13 +2024,9 @@ pub fn run() {
                             };
 
                             let pos = if main_vis || tray_vis {
-                                st.emit_playback_tick_light(main_vis, tray_vis)
+                                st.emit_playback_tick(main_vis, tray_vis)
                             } else {
-                                st.engine
-                                    .lock()
-                                    .as_ref()
-                                    .map(|e| e.snapshot().position_secs)
-                                    .unwrap_or(0.0)
+                                st.position()
                             };
 
                             ms_since_smtc += sleep_ms;
@@ -2293,7 +2064,8 @@ pub fn run() {
             toggle_shuffle,
             cycle_repeat,
             set_audio_dsp,
-            add_to_queue,
+            get_spectrum,
+            get_lyrics,
             add_tracks_to_queue,
             play_next_in_queue,
             remove_from_queue,
@@ -2305,9 +2077,7 @@ pub fn run() {
             create_playlist,
             delete_playlist,
             rename_playlist,
-            add_track_to_playlist,
             add_tracks_to_playlist,
-            remove_track_from_playlist,
             remove_tracks_from_playlist,
             reorder_playlist_tracks,
             pick_playlist_cover,

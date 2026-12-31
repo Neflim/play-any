@@ -39,6 +39,17 @@ pub fn raise_current_thread(role: AudioRole) -> bool {
     }
 }
 
+/// Para trabajo de fondo: solo usa el procesador y el disco cuando nadie más los necesita.
+pub fn lower_current_thread() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+        };
+        let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
+    }
+}
+
 #[cfg(not(windows))]
 pub fn raise_current_thread(_role: AudioRole) -> bool {
     false

@@ -1,8 +1,13 @@
+import { bindTransport, currentDuration, syncTransport } from "./controls.js";
 import { Icons } from "./icons.js";
+import { bindLyrics, syncLyrics } from "./lyrics.js";
+import { spectrumHtml, syncSpectrum } from "./spectrum.js";
 import {
   state,
   getCurrentTrack,
+  coverHtml,
   mediaUrl,
+  trackKey,
   formatTime,
   escapeHtml,
   codecClass,
@@ -44,15 +49,9 @@ const vinylAnim = {
 };
 
 let lastVinylTrackKey = "";
-let lastVinylPlayState = null;
-let lastVinylRepeatState = null;
-let lastVinylVolState = null;
 
 export function invalidateVinylCache() {
   lastVinylTrackKey = "";
-  lastVinylPlayState = null;
-  lastVinylRepeatState = null;
-  lastVinylVolState = null;
 }
 
 function startSpinLoop() {
@@ -191,20 +190,16 @@ export function renderVinylOverlay(overlayEl, callbacks) {
     startSpinLoop();
   }
 
-  const pb = state.playback;
-  const key = `${track.id}|${track.liked}|${track.cover_url || ""}|${track.canvas_url || ""}|${track.title}|${track.artist}|${track.album}`;
+  const key = trackKey(track);
 
   if (key !== lastVinylTrackKey) {
     lastVinylTrackKey = key;
-    lastVinylPlayState = null;
-    lastVinylRepeatState = null;
-    lastVinylVolState = null;
-
-    const coverSrc = track.cover_url ? mediaUrl(track.cover_url) : null;
+    const coverSrc = mediaUrl(track.cover_url);
 
     overlayEl.innerHTML = `
       ${coverSrc ? `<img class="vinyl-bg-blur" src="${coverSrc}" alt="" />` : ""}
       <div class="vinyl-vignette"></div>
+      ${spectrumHtml()}
 
       <header class="vinyl-topbar">
         <button class="vinyl-pill-btn" id="vinyl-back-btn" title="Volver a la biblioteca (Esc)">
@@ -225,6 +220,9 @@ export function renderVinylOverlay(overlayEl, callbacks) {
                 </button>`
               : ""
           }
+          <button class="vinyl-pill-btn" id="vinyl-lyrics" title="Mostrar u ocultar la letra (T)">
+            ${Icons.lyrics}<span>Letra</span>
+          </button>
           <button class="vinyl-pill-btn" id="vinyl-add-pl-btn" title="Añadir a playlist">
             ${Icons.plus}<span>Playlist</span>
           </button>
@@ -237,6 +235,7 @@ export function renderVinylOverlay(overlayEl, callbacks) {
         </div>
       </header>
 
+      <div class="vinyl-stage">
       <div class="vinyl-stage-center">
         <div class="vinyl-turntable-wrap">
           <!-- Interactive Circular Progress Ring (270° punta a punta) -->
@@ -264,13 +263,7 @@ export function renderVinylOverlay(overlayEl, callbacks) {
           <div class="vinyl-disc-outer" id="vinyl-disc-hit" title="Arrastrá en círculo para adelantar o retroceder">
             <div class="vinyl-rotator" id="vinyl-rotator">
               <div class="vinyl-grooves"></div>
-              <div class="vinyl-label-ring">
-                ${
-                  coverSrc
-                    ? `<img class="vinyl-cover-img" src="${coverSrc}" alt="${escapeHtml(track.title)}" />`
-                    : `<div class="art-placeholder">${Icons.music}</div>`
-                }
-              </div>
+              <div class="vinyl-label-ring">${coverHtml(track.cover_url)}</div>
               <div class="vinyl-spindle"></div>
             </div>
             <!-- Stationary diagonal vinyl light sheen -->
@@ -279,7 +272,7 @@ export function renderVinylOverlay(overlayEl, callbacks) {
           </div>
 
           <!-- Minimalist Brushed-Metal Tonearm -->
-          <div class="vinyl-tonearm ${pb.is_playing ? "engaged" : ""}" id="vinyl-tonearm" aria-hidden="true">
+          <div class="vinyl-tonearm" id="vinyl-tonearm" aria-hidden="true">
             <div class="tonearm-base"></div>
             <div class="tonearm-rod"></div>
             <div class="tonearm-head"></div>
@@ -303,6 +296,8 @@ export function renderVinylOverlay(overlayEl, callbacks) {
           </div>
         </div>
       </div>
+      <div class="lyrics lyrics-big" data-lyrics></div>
+      </div>
 
       <footer class="vinyl-controls-bar">
         <div class="vinyl-controls-left">
@@ -312,20 +307,16 @@ export function renderVinylOverlay(overlayEl, callbacks) {
         </div>
 
         <div class="transport-row" style="gap:20px;">
-          <button id="vinyl-shuffle" class="ctrl-btn ${pb.shuffle ? "active" : ""}" title="Aleatorio">${Icons.shuffle}</button>
+          <button id="vinyl-shuffle" class="ctrl-btn" title="Aleatorio">${Icons.shuffle}</button>
           <button id="vinyl-prev" class="ctrl-btn" style="width:40px;height:40px;" title="Anterior">${Icons.prev}</button>
-          <button id="vinyl-play" class="play-btn" style="width:54px;height:54px;" title="Reproducir / Pausar (Espacio)">
-            ${pb.is_playing ? Icons.pause : Icons.play}
-          </button>
+          <button id="vinyl-play" class="play-btn" style="width:54px;height:54px;" title="Reproducir / Pausar (Espacio)"></button>
           <button id="vinyl-next" class="ctrl-btn" style="width:40px;height:40px;" title="Siguiente">${Icons.next}</button>
-          <button id="vinyl-repeat" class="ctrl-btn ${pb.repeat_mode !== "off" ? "active" : ""}" title="Repetir">
-            ${pb.repeat_mode === "one" ? Icons.repeatOne : Icons.repeat}
-          </button>
+          <button id="vinyl-repeat" class="ctrl-btn"></button>
         </div>
 
         <div class="vinyl-controls-right">
-          <button id="vinyl-mute" class="ctrl-btn" title="Silenciar (M)">${Icons.volumeHigh}</button>
-          <input id="vinyl-volume" class="range-slider" style="width:104px;flex:none;" type="range" min="0" max="100" value="${Math.round((pb.muted ? 0 : pb.volume) * 100)}" />
+          <button id="vinyl-mute" class="ctrl-btn" title="Silenciar (M)"></button>
+          <input id="vinyl-volume" class="range-slider" style="width:104px;flex:none;" type="range" min="0" max="100" />
         </div>
       </footer>
     `;
@@ -336,6 +327,7 @@ export function renderVinylOverlay(overlayEl, callbacks) {
       callbacks.toggleVinylMode(false);
       callbacks.toggleCinema(true);
     });
+    overlayEl.querySelector("#vinyl-lyrics")?.addEventListener("click", () => callbacks.toggleLyrics());
     overlayEl.querySelector("#vinyl-eq-btn")?.addEventListener("click", () => callbacks.openEqModal());
     overlayEl.querySelector("#vinyl-add-pl-btn")?.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -352,50 +344,32 @@ export function renderVinylOverlay(overlayEl, callbacks) {
       callbacks.openArtist(track.artist);
     });
     overlayEl.querySelector("#vinyl-like")?.addEventListener("click", () => callbacks.toggleLike(track.id));
-    overlayEl.querySelector("#vinyl-play")?.addEventListener("click", (e) => {
-      e.currentTarget.blur();
-      callbacks.togglePlayPause();
-    });
-    overlayEl.querySelector("#vinyl-prev")?.addEventListener("click", () => callbacks.prevTrack());
-    overlayEl.querySelector("#vinyl-next")?.addEventListener("click", () => callbacks.nextTrack());
-    overlayEl.querySelector("#vinyl-shuffle")?.addEventListener("click", () => callbacks.toggleShuffle());
-    overlayEl.querySelector("#vinyl-repeat")?.addEventListener("click", () => callbacks.cycleRepeat());
-    overlayEl.querySelector("#vinyl-mute")?.addEventListener("click", () => callbacks.toggleMute());
-
-    const volSlider = overlayEl.querySelector("#vinyl-volume");
-    volSlider?.addEventListener("input", () => {
-      const pct = Number(volSlider.value);
-      volSlider.style.setProperty("--pct", `${pct}%`);
-      callbacks.setVolume(pct / 100);
-    });
+    bindTransport("vinyl", callbacks);
+    bindLyrics(overlayEl, callbacks);
 
     // ---- 1. Interactive Circular Arc Dragging ----
     const svgEl = overlayEl.querySelector("#vinyl-arc-svg");
     const arcHit = overlayEl.querySelector("#vinyl-arc-hit");
     const thumbEl = overlayEl.querySelector("#vinyl-arc-thumb");
 
+    const scrubArcTo = (e) => {
+      const dur = currentDuration();
+      vinylAnim.scrubSecs = pointerToArcRatio(svgEl, e.clientX, e.clientY) * dur;
+      updateArcVisuals(overlayEl, vinylAnim.scrubSecs, dur);
+      showScrubBadge(overlayEl, formatTime(vinylAnim.scrubSecs));
+    };
     const beginArcScrub = (e) => {
       e.preventDefault();
       e.stopPropagation();
       vinylAnim.scrubbingArc = true;
       arcHit.setPointerCapture(e.pointerId);
-      const dur = state.playback.duration_secs || track.duration_secs || 0;
-      const ratio = pointerToArcRatio(svgEl, e.clientX, e.clientY);
-      vinylAnim.scrubSecs = ratio * dur;
-      updateArcVisuals(overlayEl, vinylAnim.scrubSecs, dur);
-      showScrubBadge(overlayEl, formatTime(vinylAnim.scrubSecs));
+      scrubArcTo(e);
     };
 
     arcHit?.addEventListener("pointerdown", beginArcScrub);
     thumbEl?.addEventListener("pointerdown", beginArcScrub);
-
     arcHit?.addEventListener("pointermove", (e) => {
-      if (!vinylAnim.scrubbingArc) return;
-      const dur = state.playback.duration_secs || track.duration_secs || 0;
-      const ratio = pointerToArcRatio(svgEl, e.clientX, e.clientY);
-      vinylAnim.scrubSecs = ratio * dur;
-      updateArcVisuals(overlayEl, vinylAnim.scrubSecs, dur);
-      showScrubBadge(overlayEl, formatTime(vinylAnim.scrubSecs));
+      if (vinylAnim.scrubbingArc) scrubArcTo(e);
     });
 
     const endArcScrub = () => {
@@ -409,17 +383,21 @@ export function renderVinylOverlay(overlayEl, callbacks) {
 
     // ---- 2. Direct Vinyl Disc / Cover Rotational Scrubbing ----
     const discHit = overlayEl.querySelector("#vinyl-disc-hit");
+    const pointerAngle = (e) => {
+      const rect = discHit.getBoundingClientRect();
+      return Math.atan2(
+        e.clientY - (rect.top + rect.height / 2),
+        e.clientX - (rect.left + rect.width / 2)
+      );
+    };
     discHit?.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
       discHit.setPointerCapture(e.pointerId);
-      const rect = discHit.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
 
       vinylAnim.scrubbingDisc = true;
       startSpinLoop();
-      vinylAnim.lastPointerAngle = Math.atan2(e.clientY - cy, e.clientX - cx);
+      vinylAnim.lastPointerAngle = pointerAngle(e);
       const curPos = state.playback.position_secs || 0;
       vinylAnim.scrubSecs = curPos;
       vinylAnim.scrubStartSecs = curPos;
@@ -428,10 +406,7 @@ export function renderVinylOverlay(overlayEl, callbacks) {
 
     discHit?.addEventListener("pointermove", (e) => {
       if (!vinylAnim.scrubbingDisc) return;
-      const rect = discHit.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-      const currAngle = Math.atan2(e.clientY - cy, e.clientX - cx);
+      const currAngle = pointerAngle(e);
       let delta = currAngle - vinylAnim.lastPointerAngle;
       if (delta > Math.PI) delta -= 2 * Math.PI;
       if (delta < -Math.PI) delta += 2 * Math.PI;
@@ -440,7 +415,7 @@ export function renderVinylOverlay(overlayEl, callbacks) {
       // Spin the record right under the user's cursor/finger!
       vinylAnim.rotationDeg = (vinylAnim.rotationDeg + (delta * 180) / Math.PI) % 360;
 
-      const dur = state.playback.duration_secs || track.duration_secs || 180;
+      const dur = currentDuration();
       // 1 full 360° turn = ~25% of song (clamped to 24..60s so scrubbing feels effortless)
       const secsPerTurn = Math.min(60, Math.max(24, dur * 0.25));
       vinylAnim.scrubSecs = Math.min(
@@ -474,45 +449,14 @@ export function renderVinylOverlay(overlayEl, callbacks) {
     discHit?.addEventListener("pointercancel", endDiscScrub);
   }
 
-  // ---- Dynamic state updates (NEVER replace SVGs unless state actually changed!) ----
-  const playBtn = overlayEl.querySelector("#vinyl-play");
-  if (playBtn && lastVinylPlayState !== pb.is_playing) {
-    lastVinylPlayState = pb.is_playing;
-    playBtn.innerHTML = pb.is_playing ? Icons.pause : Icons.play;
-  }
-
-  const tonearm = overlayEl.querySelector("#vinyl-tonearm");
-  tonearm?.classList.toggle("engaged", Boolean(pb.is_playing));
-
-  overlayEl.querySelector("#vinyl-shuffle")?.classList.toggle("active", Boolean(pb.shuffle));
-
-  const repeatBtn = overlayEl.querySelector("#vinyl-repeat");
-  if (repeatBtn && lastVinylRepeatState !== pb.repeat_mode) {
-    lastVinylRepeatState = pb.repeat_mode;
-    repeatBtn.innerHTML = pb.repeat_mode === "one" ? Icons.repeatOne : Icons.repeat;
-    repeatBtn.classList.toggle("active", pb.repeat_mode !== "off");
-  }
-
-  const muteBtn = overlayEl.querySelector("#vinyl-mute");
-  const vol = pb.muted ? 0 : pb.volume;
-  const volState = vol <= 0.001 ? "mute" : vol < 0.45 ? "low" : "high";
-  if (muteBtn && lastVinylVolState !== volState) {
-    lastVinylVolState = volState;
-    muteBtn.innerHTML =
-      volState === "mute" ? Icons.volumeMute : volState === "low" ? Icons.volumeLow : Icons.volumeHigh;
-    muteBtn.classList.toggle("active", volState === "mute");
-  }
-
-  const volSlider = overlayEl.querySelector("#vinyl-volume");
-  if (volSlider && document.activeElement !== volSlider) {
-    const pct = Math.round((pb.muted ? 0 : pb.volume) * 100);
-    volSlider.value = String(pct);
-    volSlider.style.setProperty("--pct", `${pct}%`);
-  }
+  syncTransport("vinyl");
+  overlayEl
+    .querySelector("#vinyl-tonearm")
+    ?.classList.toggle("engaged", Boolean(state.playback.is_playing));
 
   if (!vinylAnim.scrubbingArc && !vinylAnim.scrubbingDisc) {
-    const dur = pb.duration_secs > 0 ? pb.duration_secs : track.duration_secs || 0;
-    const pos = pb.position_secs || 0;
-    updateArcVisuals(overlayEl, pos, dur);
+    updateArcVisuals(overlayEl, state.playback.position_secs || 0, currentDuration());
   }
+  syncLyrics();
+  syncSpectrum();
 }

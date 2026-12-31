@@ -6,7 +6,9 @@ import {
 } from "./appearance.js";
 import {
   state,
+  plural,
   getTrack,
+  coverHtml,
   mediaUrl,
   formatTime,
   formatTotalDuration,
@@ -25,11 +27,31 @@ function greetingText() {
   return "Buenas noches";
 }
 
-function coverOrPlaceholder(coverRel, icon = Icons.music) {
-  if (coverRel) {
-    return `<img src="${mediaUrl(coverRel)}" loading="lazy" alt="" />`;
-  }
-  return `<div class="art-placeholder">${icon}</div>`;
+function artistCard(artist, subtitle) {
+  const name = escapeHtml(artist.name);
+  return `
+    <div class="media-card" data-open-artist="${name}">
+      <div class="card-art-wrap round">
+        ${coverHtml(artist.cover_url, Icons.artist)}
+        <button class="card-play-fab" data-play-artist="${name}">${Icons.play}</button>
+      </div>
+      <div class="card-title">${name}</div>
+      <div class="card-sub">${subtitle}</div>
+    </div>`;
+}
+
+function albumCard(album, subtitle) {
+  const key = escapeHtml(`${album.name}|||${album.artist}`);
+  return `
+    <div class="media-card" data-open-album="${key}">
+      <div class="card-art-wrap">
+        ${coverHtml(album.cover_url, Icons.album)}
+        ${album.has_lossless ? `<span class="card-canvas-chip" style="color:var(--gold);">FLAC</span>` : ""}
+        <button class="card-play-fab" data-play-album="${key}">${Icons.play}</button>
+      </div>
+      <div class="card-title">${escapeHtml(album.name)}</div>
+      <div class="card-sub">${escapeHtml(subtitle)}</div>
+    </div>`;
 }
 
 export function playlistArtworkHtml(pl) {
@@ -120,7 +142,7 @@ function renderTrackTable(rawTracks, options = {}) {
           </div>
 
           <div class="track-main">
-            <div class="track-thumb">${coverOrPlaceholder(t.cover_url)}</div>
+            <div class="track-thumb">${coverHtml(t.cover_url)}</div>
             <div class="track-text">
               <div class="track-title">
                 <span style="overflow:hidden;text-overflow:ellipsis;">${escapeHtml(t.title)}</span>
@@ -250,7 +272,7 @@ function renderHomeView() {
         const isCurrent = t.id === state.playback.track_id;
         return `
           <div class="quick-card ${isCurrent && state.playback.is_playing ? "is-playing" : ""}" data-quick-play="${t.id}" data-ctx-track="${t.id}">
-            <div class="quick-card-art">${coverOrPlaceholder(t.cover_url)}</div>
+            <div class="quick-card-art">${coverHtml(t.cover_url)}</div>
             <div class="quick-card-title">${escapeHtml(t.title)}</div>
             <button class="quick-card-play" data-quick-play="${t.id}">
               ${isCurrent && state.playback.is_playing ? Icons.pause : Icons.play}
@@ -308,7 +330,7 @@ function renderHomeView() {
           return `
             <div class="media-card ${isCurrent && state.playback.is_playing ? "is-playing" : ""}" data-card-play="${t.id}" data-ctx-track="${t.id}">
               <div class="card-art-wrap">
-                ${coverOrPlaceholder(t.cover_url)}
+                ${coverHtml(t.cover_url)}
                 ${t.canvas_url ? `<span class="card-canvas-chip">${Icons.canvas}CANVAS</span>` : ""}
                 <button class="card-more-btn" data-card-menu="${t.id}" title="Opciones / Añadir a playlist">
                   ${Icons.more}
@@ -338,16 +360,7 @@ function renderHomeView() {
       <div class="card-grid">
         ${artistsShelf
           .map(
-            (a) => `
-          <div class="media-card" data-open-artist="${escapeHtml(a.name)}">
-            <div class="card-art-wrap round">
-              ${coverOrPlaceholder(a.cover_url, Icons.artist)}
-              <button class="card-play-fab" data-play-artist="${escapeHtml(a.name)}">${Icons.play}</button>
-            </div>
-            <div class="card-title">${escapeHtml(a.name)}</div>
-            <div class="card-sub">Artista · ${a.track_count} ${a.track_count === 1 ? "tema" : "temas"}</div>
-          </div>
-        `
+            (a) => artistCard(a, `Artista · ${plural(a.track_count, "tema", "temas")}`)
           )
           .join("")}
       </div>
@@ -365,16 +378,7 @@ function renderHomeView() {
       <div class="card-grid">
         ${albumsShelf
           .map(
-            (al) => `
-          <div class="media-card" data-open-album="${escapeHtml(al.name)}|||${escapeHtml(al.artist)}">
-            <div class="card-art-wrap">
-              ${coverOrPlaceholder(al.cover_url, Icons.album)}
-              <button class="card-play-fab" data-play-album="${escapeHtml(al.name)}|||${escapeHtml(al.artist)}">${Icons.play}</button>
-            </div>
-            <div class="card-title">${escapeHtml(al.name)}</div>
-            <div class="card-sub">${escapeHtml(al.artist)}${al.year ? ` · ${al.year}` : ""}</div>
-          </div>
-        `
+            (al) => albumCard(al, `${al.artist}${al.year ? ` · ${al.year}` : ""}`)
           )
           .join("")}
       </div>
@@ -418,7 +422,7 @@ function renderPlaylistSuggestions(playlist) {
           (t) => `
         <div class="suggestion-row" data-ctx-track="${t.id}">
           <div class="track-thumb" style="width:42px;height:42px;cursor:pointer;" data-quick-play="${t.id}" title="Escuchar vista previa">
-            ${coverOrPlaceholder(t.cover_url)}
+            ${coverHtml(t.cover_url)}
           </div>
           <div class="track-text" style="flex:1;min-width:0;">
             <div class="track-title">${escapeHtml(t.title)}</div>
@@ -461,7 +465,7 @@ function renderCollectionView({
     ? Icons.heartFilled
     : playlist
       ? playlistArtworkHtml(playlist)
-      : coverOrPlaceholder(coverUrl, isRound ? Icons.artist : Icons.music);
+      : coverHtml(coverUrl, isRound ? Icons.artist : Icons.music);
 
   const hasCustomCover = playlist
     ? Boolean(playlist.cover_url)
@@ -623,7 +627,7 @@ function renderStatsView() {
                 (t, i) => `
               <div class="suggestion-row" style="cursor:pointer;" data-quick-play="${t.id}" data-ctx-track="${t.id}">
                 <span style="width:22px;text-align:center;font-weight:800;color:${i < 3 ? "var(--accent)" : "var(--text-muted)"};">${i + 1}</span>
-                <div class="track-thumb" style="width:38px;height:38px;">${coverOrPlaceholder(t.cover_url)}</div>
+                <div class="track-thumb" style="width:38px;height:38px;">${coverHtml(t.cover_url)}</div>
                 <div class="track-text" style="flex:1;">
                   <div class="track-title" style="font-size:13.5px;">${escapeHtml(t.title)}</div>
                   <div class="track-artist">${escapeHtml(t.artist)}</div>
@@ -645,7 +649,7 @@ function renderStatsView() {
                   (a, i) => `
                 <div class="suggestion-row" style="cursor:pointer;" data-open-artist="${escapeHtml(a.name)}">
                   <span style="width:22px;text-align:center;font-weight:800;color:${i < 3 ? "var(--accent)" : "var(--text-muted)"};">${i + 1}</span>
-                  <div class="track-thumb" style="width:38px;height:38px;border-radius:50%;">${coverOrPlaceholder(a.cover, Icons.artist)}</div>
+                  <div class="track-thumb" style="width:38px;height:38px;border-radius:50%;">${coverHtml(a.cover, Icons.artist)}</div>
                   <div class="track-text" style="flex:1;">
                     <div class="track-title" style="font-size:13.5px;">${escapeHtml(a.name)}</div>
                     <div class="track-artist">${a.plays} ${a.plays === 1 ? "reproducción" : "reproducciones"}</div>
@@ -664,7 +668,7 @@ function renderStatsView() {
                 .map(
                   (t) => `
                 <div class="suggestion-row" style="cursor:pointer;" data-quick-play="${t.id}" data-ctx-track="${t.id}">
-                  <div class="track-thumb" style="width:34px;height:34px;">${coverOrPlaceholder(t.cover_url)}</div>
+                  <div class="track-thumb" style="width:34px;height:34px;">${coverHtml(t.cover_url)}</div>
                   <div class="track-text" style="flex:1;">
                     <div class="track-title" style="font-size:13px;">${escapeHtml(t.title)}</div>
                     <div class="track-artist">${escapeHtml(t.artist)}</div>
@@ -712,16 +716,7 @@ function renderArtistsView() {
     <div class="card-grid">
       ${artists
         .map(
-          (a) => `
-        <div class="media-card" data-open-artist="${escapeHtml(a.name)}">
-          <div class="card-art-wrap round">
-            ${coverOrPlaceholder(a.cover_url, Icons.artist)}
-            <button class="card-play-fab" data-play-artist="${escapeHtml(a.name)}">${Icons.play}</button>
-          </div>
-          <div class="card-title">${escapeHtml(a.name)}</div>
-          <div class="card-sub">${a.track_count} ${a.track_count === 1 ? "canción" : "canciones"} · ${a.album_count} ${a.album_count === 1 ? "álbum" : "álbumes"}</div>
-        </div>
-      `
+          (a) => artistCard(a, `${plural(a.track_count, "canción", "canciones")} · ${plural(a.album_count, "álbum", "álbumes")}`)
         )
         .join("")}
     </div>
@@ -750,17 +745,7 @@ function renderAlbumsView() {
     <div class="card-grid">
       ${albums
         .map(
-          (al) => `
-        <div class="media-card" data-open-album="${escapeHtml(al.name)}|||${escapeHtml(al.artist)}">
-          <div class="card-art-wrap">
-            ${coverOrPlaceholder(al.cover_url, Icons.album)}
-            ${al.has_lossless ? `<span class="card-canvas-chip" style="color:var(--gold);">FLAC</span>` : ""}
-            <button class="card-play-fab" data-play-album="${escapeHtml(al.name)}|||${escapeHtml(al.artist)}">${Icons.play}</button>
-          </div>
-          <div class="card-title">${escapeHtml(al.name)}</div>
-          <div class="card-sub">${escapeHtml(al.artist)} · ${al.track_count} temas</div>
-        </div>
-      `
+          (al) => albumCard(al, `${al.artist} · ${plural(al.track_count, "tema", "temas")}`)
         )
         .join("")}
     </div>
@@ -810,6 +795,13 @@ function renderSettingsView() {
         </div>
 
         ${toggleRow({
+          id: "toggle-online-lyrics",
+          on: cfg.online_lyrics,
+          title: "Buscar letras en internet",
+          desc: "Usa LRCLIB, que es gratis y sin cuenta: le envía el nombre de la canción, el artista y la duración.",
+        })}
+
+        ${toggleRow({
           id: "toggle-discord-rpc",
           on: cfg.discord_rpc_enabled,
           title: "Discord Rich Presence",
@@ -830,7 +822,7 @@ function renderSettingsView() {
         <div class="spec-grid">
           <div class="spec-item">
             <div class="spec-label">Versión instalada</div>
-            <div class="spec-val">v${escapeHtml(lib.app_version || "1.0.9")}</div>
+            <div class="spec-val">v${escapeHtml(lib.app_version)}</div>
           </div>
           <div class="spec-item">
             <div class="spec-label">Estado</div>
@@ -1288,7 +1280,7 @@ function bindMainViewEvents(container, callbacks) {
   container.querySelectorAll("[data-quick-add-pl]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      callbacks.addTrackToPlaylist(btn.dataset.quickAddPl, btn.dataset.quickAddTrack);
+      callbacks.addTracksToPlaylist(btn.dataset.quickAddPl, [btn.dataset.quickAddTrack]);
     });
   });
 
@@ -1393,6 +1385,9 @@ function bindMainViewEvents(container, callbacks) {
   });
   container.querySelector("#toggle-auto-updates")?.addEventListener("click", () => {
     callbacks.updatePreferences({ auto_check_updates: !state.config.auto_check_updates });
+  });
+  container.querySelector("#toggle-online-lyrics")?.addEventListener("click", () => {
+    callbacks.updatePreferences({ online_lyrics: !state.config.online_lyrics });
   });
   container.querySelector("#toggle-discord-rpc")?.addEventListener("click", () => {
     callbacks.updatePreferences({ discord_rpc_enabled: !state.config.discord_rpc_enabled });

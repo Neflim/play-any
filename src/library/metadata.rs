@@ -1,16 +1,14 @@
 use crate::canvas::extract_youtube_id;
-use crate::config::AppConfig;
+use crate::config::{AppConfig, find_ffmpeg_binary};
 use crate::models::Track;
+use crate::util::{hidden_command, modified_secs, short_hash};
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::picture::{MimeType, PictureType};
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey};
-use sha2::{Digest, Sha256};
-use std::fmt::Write as _;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 pub fn is_supported_audio_extension(ext: &str) -> bool {
     matches!(
@@ -20,15 +18,7 @@ pub fn is_supported_audio_extension(ext: &str) -> bool {
 }
 
 pub fn track_id_for_path(path: &Path) -> String {
-    let norm = path.to_string_lossy().replace('/', "\\").to_lowercase();
-    let mut hasher = Sha256::new();
-    hasher.update(norm.as_bytes());
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(16);
-    for b in &digest[..8] {
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
+    short_hash(&path.to_string_lossy().replace('/', "\\").to_lowercase())
 }
 
 /// Cleans YouTube Music / yt-dlp channel suffixes such as ` - Topic`.
@@ -143,6 +133,32 @@ pub fn is_audio_only_upload(path: &Path) -> bool {
     })
 }
 
+/// Deja cuadrada la portada guardada de una canción: las de YouTube son 16:9, con la tapa en
+/// el centro y relleno a los costados. No toca el archivo de audio.
+pub fn square_cover(track_id: &str) -> Option<()> {
+    let cover = find_cached_cover(track_id)?;
+    let ffmpeg = find_ffmpeg_binary()?;
+    let done = cover.with_extension("jpg");
+    let tmp = cover.with_extension("tmp.jpg");
+    let status = hidden_command(ffmpeg)
+        .args(["-y", "-loglevel", "error", "-i"])
+        .arg(&cover)
+        // Las de 4:3 traen además barras negras arriba y abajo
+        .args(["-vf", "crop=iw:'if(eq(iw*3,ih*4),iw*9/16,ih)',crop='min(iw,ih)':'min(iw,ih)'"])
+        .args(["-frames:v", "1", "-q:v", "2"])
+        .arg(&tmp)
+        .stdin(std::process::Stdio::null())
+        .status();
+    if !status.is_ok_and(|s| s.success()) || fs::rename(&tmp, &done).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return None;
+    }
+    if cover != done {
+        let _ = fs::remove_file(cover);
+    }
+    Some(())
+}
+
 pub fn read_track_metadata(path: &Path) -> Option<Track> {
     let meta = fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() < 512 {
@@ -173,12 +189,7 @@ pub fn read_track_metadata(path: &Path) -> Option<Track> {
     let clean_stem = strip_yt_id_from_stem(stem);
     let (inferred_artist, inferred_title) = split_artist_title(&clean_stem);
 
-    let modified_unix = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let modified_unix = modified_secs(path);
 
     let probed = Probe::open(path)
         .ok()

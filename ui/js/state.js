@@ -1,3 +1,5 @@
+import { Icons } from "./icons.js";
+
 // Reactive central state for Play Any
 export const state = {
   library: {
@@ -15,7 +17,7 @@ export const state = {
     ffmpeg_path: null,
     ytdlp_available: false,
     media_base_url: "http://media.localhost",
-    app_version: "1.0.9",
+    app_version: "",
   },
   config: {
     folders: [],
@@ -36,6 +38,8 @@ export const state = {
     eq_bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     loudness_normalize: false,
     crossfade_secs: 0,
+    skip_silence: true,
+    online_lyrics: true,
     minimize_to_tray: false,
     discord_rpc_enabled: true,
   },
@@ -56,7 +60,8 @@ export const state = {
     sample_rate: 48000,
     codec_active: null,
   },
-  lastPlaybackSeq: 0,
+  /** Momento en que llegó el último aviso de reproducción. */
+  playbackAt: 0,
   bgIdle: false,
   updateInfo: null,
   updateChecking: false,
@@ -72,8 +77,6 @@ export const state = {
   fullscreenCanvas: false,
   vinylMode: false,
   miniPlayer: false,
-  accentRgb: [30, 215, 96],
-  isSeeking: false,
   // v0.3.0 Multi-select & Sorting
   selectMode: false,
   selectedTrackIds: new Set(),
@@ -93,6 +96,12 @@ export function setLibrary(snapshot) {
   }
 }
 
+/** Los avisos periódicos vienen sin la cola: se conserva la que ya estaba. */
+export function setPlayback(status) {
+  state.playback = { ...status, queue: status.queue || state.playback.queue };
+  state.playbackAt = performance.now();
+}
+
 export function getTrack(id) {
   return id ? state.tracksById.get(id) || null : null;
 }
@@ -109,6 +118,21 @@ export function mediaUrl(relPath) {
   const base = (state.library.media_base_url || "http://media.localhost").replace(/\/+$/, "");
   return `${base}${relPath.startsWith("/") ? relPath : `/${relPath}`}`;
 }
+
+export function coverHtml(coverRel, icon = Icons.music) {
+  return coverRel
+    ? `<img src="${mediaUrl(coverRel)}" loading="lazy" alt="" />`
+    : `<div class="art-placeholder">${icon}</div>`;
+}
+
+/** Cambia cuando cambia algo de la canción que se ve en pantalla. */
+export function trackKey(track) {
+  if (!track) return "";
+  const { id, liked, title, artist, album, cover_url, canvas_url } = track;
+  return JSON.stringify([id, liked, title, artist, album, cover_url, canvas_url]);
+}
+
+export const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 export function formatTime(secs) {
   if (!Number.isFinite(secs) || secs < 0) return "0:00";

@@ -9,7 +9,7 @@ use crate::models::{
     CanvasTrimRequest, DownloadProgressEvent, PlaylistEntry, PlaylistInfo, QuickDownloadRequest,
     Track,
 };
-use crate::process::hidden_command;
+use crate::util::{core_title, hidden_command, split_artists, words};
 use anyhow::{Context, Result, bail};
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -269,6 +269,13 @@ pub struct CanvasSong {
     pub audio_only: bool,
 }
 
+impl CanvasSong {
+    /// Cada artista por separado y también todos juntos.
+    fn artist_names(&self) -> impl Iterator<Item = &str> {
+        split_artists(&self.artist).chain(std::iter::once(self.artist.as_str()))
+    }
+}
+
 impl From<&Track> for CanvasSong {
     fn from(t: &Track) -> Self {
         Self {
@@ -292,44 +299,6 @@ pub struct VideoCandidate {
 /// Canal con el que YouTube Music sube las canciones "solo audio", con la tapa quieta de fondo.
 const AUDIO_ONLY_CHANNEL: &str = " - Topic";
 
-/// Pasa a minúsculas, saca tildes y deja solo palabras, para comparar nombres.
-fn words(text: &str) -> Vec<String> {
-    let folded: String = text
-        .to_lowercase()
-        .chars()
-        .filter(|c| !matches!(c, '\'' | '’' | '.'))
-        .map(|c| match c {
-            'á' | 'à' | 'ä' | 'â' | 'ã' | 'å' => 'a',
-            'é' | 'è' | 'ë' | 'ê' => 'e',
-            'í' | 'ì' | 'ï' | 'î' => 'i',
-            'ó' | 'ò' | 'ö' | 'ô' | 'õ' | 'ø' => 'o',
-            'ú' | 'ù' | 'ü' | 'û' => 'u',
-            'ñ' => 'n',
-            'ç' => 'c',
-            'ÿ' | 'ý' => 'y',
-            '$' => 's',
-            c if c.is_alphanumeric() => c,
-            _ => ' ',
-        })
-        .collect();
-    folded.split_whitespace().map(str::to_string).collect()
-}
-
-/// "Womanizer (Deluxe Version) [feat. X]" → "Womanizer"
-fn core_title(title: &str) -> String {
-    let cut = title.find(['(', '[']).filter(|i| *i > 0).unwrap_or(title.len());
-    let base = &title[..cut];
-    let lower = base.to_lowercase();
-    // Solo se corta si los índices siguen siendo válidos en el texto original
-    let end = [" feat", " ft.", " - remaster", " - 20", " - 19"]
-        .iter()
-        .filter_map(|m| lower.find(m))
-        .filter(|i| *i > 0 && base.is_char_boundary(*i))
-        .min()
-        .unwrap_or(base.len());
-    base[..end].trim().to_string()
-}
-
 /// Elige el videoclip de la canción entre los resultados, o ninguno si no hay uno confiable:
 /// es mejor quedarse sin Canvas que poner el de otra canción.
 pub fn pick_music_video<'a>(
@@ -342,9 +311,7 @@ pub fn pick_music_video<'a>(
     }
     let full_title = words(&song.title);
     let artists: Vec<String> = song
-        .artist
-        .split([',', ';', '&', '/', '·'])
-        .chain(std::iter::once(song.artist.as_str()))
+        .artist_names()
         .map(|a| words(a).concat())
         .filter(|a| !a.is_empty())
         .collect();

@@ -1,6 +1,6 @@
 use crate::config::{AppConfig, find_ffmpeg_binary, find_ffprobe_binary};
 use crate::models::{CanvasExportSummary, CanvasTrimRequest, VideoProbeInfo};
-use crate::process::hidden_command;
+use crate::util::hidden_command;
 use anyhow::{Context, Result, bail};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -370,12 +370,12 @@ pub fn is_still_image_clip(clip: &Path) -> bool {
     else {
         return false;
     };
-    let frames: Vec<&[u8]> = out.stdout.chunks_exact(SIDE * SIDE).collect();
+    let frames = out.stdout.as_chunks::<{ SIDE * SIDE }>().0;
     if frames.len() < 3 {
         return false;
     }
     frames[1..].iter().all(|f| {
-        let diff: u32 = f.iter().zip(frames[0]).map(|(a, b)| a.abs_diff(*b) as u32).sum();
+        let diff: u32 = f.iter().zip(&frames[0]).map(|(a, b)| a.abs_diff(*b) as u32).sum();
         (diff as f32) / ((SIDE * SIDE) as f32) < 1.5
     })
 }

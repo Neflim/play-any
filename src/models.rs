@@ -9,7 +9,7 @@ pub enum RepeatMode {
     One,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Track {
     pub id: String,
     pub path: String,
@@ -98,7 +98,7 @@ pub struct LibrarySnapshot {
     pub app_version: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct PlaybackStatus {
     pub seq: u64,
     pub track_id: Option<String>,
@@ -109,12 +109,43 @@ pub struct PlaybackStatus {
     pub muted: bool,
     pub shuffle: bool,
     pub repeat_mode: RepeatMode,
-    pub queue: Vec<String>,
+    /// Falta en los avisos periódicos, que solo actualizan la posición.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue: Option<Vec<String>>,
     pub queue_index: Option<usize>,
     pub rms_left: f32,
     pub rms_right: f32,
     pub sample_rate: u32,
     pub codec_active: Option<String>,
+    /// Si la ventana principal es la que se está usando.
+    pub window_in_front: bool,
+}
+
+/// Ajustes del Estudio de Audio.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AudioSettings {
+    pub eq_enabled: bool,
+    pub eq_preset: String,
+    pub eq_bands: [f32; 10],
+    pub loudness_normalize: bool,
+    pub crossfade_secs: u8,
+    pub skip_silence: bool,
+}
+
+/// Preferencias que cambian; lo que falta queda como estaba.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct PreferencesPatch {
+    pub auto_match_canvas_by_id: Option<bool>,
+    pub canvas_in_music_folder: Option<bool>,
+    pub sync_download_any_folder: Option<bool>,
+    pub show_canvas_panel: Option<bool>,
+    pub ui_layout: Option<String>,
+    pub ui_palette: Option<String>,
+    pub auto_check_updates: Option<bool>,
+    pub minimize_to_tray: Option<bool>,
+    pub discord_rpc_enabled: Option<bool>,
+    pub online_lyrics: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

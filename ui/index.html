@@ -141,16 +141,16 @@
 
       <div class="player-center">
         <div class="transport-row">
-          <button id="btn-shuffle" class="ctrl-btn" title="Aleatorio"></button>
-          <button id="btn-prev" class="ctrl-btn" title="Anterior"></button>
-          <button id="btn-play" class="play-btn" title="Reproducir / Pausar (Espacio)"></button>
-          <button id="btn-next" class="ctrl-btn" title="Siguiente"></button>
-          <button id="btn-repeat" class="ctrl-btn" title="Repetir"></button>
+          <button id="bar-shuffle" class="ctrl-btn" title="Aleatorio"></button>
+          <button id="bar-prev" class="ctrl-btn" title="Anterior"></button>
+          <button id="bar-play" class="play-btn" title="Reproducir / Pausar (Espacio)"></button>
+          <button id="bar-next" class="ctrl-btn" title="Siguiente"></button>
+          <button id="bar-repeat" class="ctrl-btn" title="Repetir"></button>
         </div>
         <div class="progress-row">
-          <span id="time-current" class="time-label">0:00</span>
-          <input id="seek-slider" class="range-slider" type="range" min="0" max="1000" value="0" />
-          <span id="time-total" class="time-label right">0:00</span>
+          <span id="bar-time-cur" class="time-label">0:00</span>
+          <input id="bar-seek" class="range-slider" type="range" min="0" max="1000" value="0" />
+          <span id="bar-time-dur" class="time-label right">0:00</span>
         </div>
       </div>
 
@@ -162,8 +162,8 @@
         <button id="btn-mini-player" class="ctrl-btn" title="Mini-reproductor flotante (Ctrl+M)"></button>
         <button id="btn-cinema" class="ctrl-btn" title="Modo Cine / Canvas Pantalla Completa (F)"></button>
         <div class="vol-wrap">
-          <button id="btn-mute" class="ctrl-btn" title="Silenciar (M)"></button>
-          <input id="volume-slider" class="range-slider" type="range" min="0" max="100" value="72" />
+          <button id="bar-mute" class="ctrl-btn" title="Silenciar (M)"></button>
+          <input id="bar-volume" class="range-slider" type="range" min="0" max="100" value="72" />
         </div>
       </div>
     </footer>

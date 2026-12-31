@@ -6,14 +6,13 @@ use crate::library::metadata::{
     find_cached_cover, is_supported_audio_extension, read_track_metadata,
 };
 use crate::models::{AlbumSummary, ArtistSummary, LibrarySnapshot, Playlist, Track};
+use crate::util::{modified_secs, save_json, short_hash, since_epoch};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 use walkdir::WalkDir;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -52,13 +51,7 @@ impl PersistentLibraryState {
     }
 
     pub fn save(&self) {
-        let path = AppConfig::state_path();
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(path, json);
-        }
+        save_json(&AppConfig::state_path(), self);
     }
 }
 
@@ -94,13 +87,7 @@ impl TrackMetadataCache {
     }
 
     fn save(&self) {
-        let path = AppConfig::metadata_cache_path();
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if let Ok(json) = serde_json::to_string(self) {
-            let _ = fs::write(path, json);
-        }
+        save_json(&AppConfig::metadata_cache_path(), self);
     }
 }
 
@@ -190,12 +177,7 @@ impl LibraryStore {
                         && let Ok(meta) = fs::metadata(&path)
                         && meta.len() >= 512
                     {
-                        let mtime = meta
-                            .modified()
-                            .ok()
-                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                            .map(|d| d.as_secs())
-                            .unwrap_or(0);
+                        let mtime = modified_secs(&path);
                         discovered_audio.push((path, key, meta.len(), mtime));
                     }
                 } else if is_video_extension(&ext) {
@@ -261,7 +243,7 @@ impl LibraryStore {
             if let Some(file_name) = self.state.track_custom_covers.get(&track.id)
                 && art_dir.join(file_name).is_file()
             {
-                let v = file_mtime_secs(&art_dir.join(file_name));
+                let v = modified_secs(&art_dir.join(file_name));
                 track.has_cover = true;
                 track.has_custom_cover = true;
                 track.cover_url = Some(format!("/art/{file_name}?v={v}"));
@@ -277,7 +259,7 @@ impl LibraryStore {
             if let Some(custom_path) = self.state.custom_canvases.get(&track.id)
                 && Path::new(custom_path).is_file()
             {
-                let v = file_mtime_secs(Path::new(custom_path));
+                let v = modified_secs(Path::new(custom_path));
                 track.canvas_path = Some(custom_path.clone());
                 track.canvas_url = Some(format!("/canvas/{}?v={v}", track.id));
                 track.canvas_is_auto = false;
@@ -291,7 +273,7 @@ impl LibraryStore {
                 if let Some(auto_video) =
                     video_index.match_for_track(track.youtube_id.as_deref(), stem)
                 {
-                    let v = file_mtime_secs(&auto_video);
+                    let v = modified_secs(&auto_video);
                     track.canvas_path = Some(auto_video.to_string_lossy().to_string());
                     track.canvas_url = Some(format!("/canvas/{}?v={v}", track.id));
                     track.canvas_is_auto = true;
@@ -379,7 +361,7 @@ impl LibraryStore {
 
     pub fn set_custom_canvas(&mut self, track_id: &str, canvas_path: PathBuf) {
         let path_str = canvas_path.to_string_lossy().to_string();
-        let v = file_mtime_secs(&canvas_path);
+        let v = modified_secs(&canvas_path);
         self.state
             .custom_canvases
             .insert(track_id.to_string(), path_str.clone());
@@ -453,7 +435,7 @@ impl LibraryStore {
     pub fn set_track_cover(&mut self, track_id: &str, source_image: &Path) -> Result<()> {
         let file_name = copy_into_custom_art(&format!("track_{track_id}"), source_image)?;
         let art_path = AppConfig::custom_art_dir().join(&file_name);
-        let v = file_mtime_secs(&art_path);
+        let v = modified_secs(&art_path);
         if let Some(old) = self
             .state
             .track_custom_covers
@@ -526,7 +508,7 @@ impl LibraryStore {
     // ======================= Playlists CRUD + Batch + Reorder =======================
 
     pub fn create_playlist(&mut self, name: String, description: String) -> Playlist {
-        let id = format!("pl-{}", now_unix_millis());
+        let id = format!("pl-{}", since_epoch(SystemTime::now()).as_millis());
         let playlist = Playlist {
             id,
             name: name.trim().to_string(),
@@ -550,11 +532,7 @@ impl LibraryStore {
     }
 
     pub fn rename_playlist(&mut self, playlist_id: &str, name: String, description: String) {
-        if let Some(p) = self
-            .state
-            .playlists
-            .iter_mut()
-            .find(|p| p.id == playlist_id)
+        if let Some(p) = self.playlist_mut(playlist_id)
         {
             if !name.trim().is_empty() {
                 p.name = name.trim().to_string();
@@ -564,17 +542,13 @@ impl LibraryStore {
         }
     }
 
-    pub fn add_track_to_playlist(&mut self, playlist_id: &str, track_id: &str) {
-        self.add_tracks_to_playlist(playlist_id, &[track_id.to_string()]);
+    fn playlist_mut(&mut self, id: &str) -> Option<&mut Playlist> {
+        self.state.playlists.iter_mut().find(|p| p.id == id)
     }
 
     pub fn add_tracks_to_playlist(&mut self, playlist_id: &str, track_ids: &[String]) -> usize {
         let mut added = 0usize;
-        if let Some(p) = self
-            .state
-            .playlists
-            .iter_mut()
-            .find(|p| p.id == playlist_id)
+        if let Some(p) = self.playlist_mut(playlist_id)
         {
             for tid in track_ids {
                 if !p.track_ids.iter().any(|id| id == tid) {
@@ -589,17 +563,9 @@ impl LibraryStore {
         added
     }
 
-    pub fn remove_track_from_playlist(&mut self, playlist_id: &str, track_id: &str) {
-        self.remove_tracks_from_playlist(playlist_id, &[track_id.to_string()]);
-    }
-
     pub fn remove_tracks_from_playlist(&mut self, playlist_id: &str, track_ids: &[String]) {
         let remove_set: HashSet<&str> = track_ids.iter().map(|s| s.as_str()).collect();
-        if let Some(p) = self
-            .state
-            .playlists
-            .iter_mut()
-            .find(|p| p.id == playlist_id)
+        if let Some(p) = self.playlist_mut(playlist_id)
         {
             p.track_ids.retain(|id| !remove_set.contains(id.as_str()));
             self.state.save();
@@ -607,11 +573,7 @@ impl LibraryStore {
     }
 
     pub fn reorder_playlist_tracks(&mut self, playlist_id: &str, from_idx: usize, to_idx: usize) {
-        if let Some(p) = self
-            .state
-            .playlists
-            .iter_mut()
-            .find(|p| p.id == playlist_id)
+        if let Some(p) = self.playlist_mut(playlist_id)
             && from_idx < p.track_ids.len()
             && to_idx < p.track_ids.len()
             && from_idx != to_idx
@@ -679,7 +641,7 @@ impl LibraryStore {
                     if let Some(fname) = self.state.artist_covers.get(&a_key)
                         && art_dir.join(fname).is_file()
                     {
-                        let v = file_mtime_secs(&art_dir.join(fname));
+                        let v = modified_secs(&art_dir.join(fname));
                         (Some(format!("/art/{fname}?v={v}")), true)
                     } else {
                         (acc.cover_url, false)
@@ -729,7 +691,7 @@ impl LibraryStore {
                 if let Some(fname) = self.state.playlist_covers.get(&pl.id)
                     && art_dir.join(fname).is_file()
                 {
-                    let v = file_mtime_secs(&art_dir.join(fname));
+                    let v = modified_secs(&art_dir.join(fname));
                     cloned.cover_url = Some(format!("/art/{fname}?v={v}"));
                 } else {
                     cloned.cover_url = None;
@@ -799,36 +761,6 @@ fn artist_key(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
-fn short_hash(s: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(s.as_bytes());
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(16);
-    for b in &digest[..8] {
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
-}
-
 fn now_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-fn now_unix_millis() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0)
-}
-
-fn file_mtime_secs(path: &Path) -> u64 {
-    fs::metadata(path)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(1)
+    since_epoch(SystemTime::now()).as_secs()
 }
