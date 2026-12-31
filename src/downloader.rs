@@ -171,6 +171,14 @@ fn last_error_line(stderr: &[u8]) -> String {
         .to_string()
 }
 
+/// YouTube está frenando la conexión o la cuenta: seguir pidiendo solo lo empeora.
+pub fn is_rate_limited(error: &str) -> bool {
+    let error = error.to_lowercase();
+    ["try again later", "http error 429", "too many requests", "not a bot"]
+        .iter()
+        .any(|sign| error.contains(sign))
+}
+
 /// Lista los resultados de un enlace o búsqueda, sin descargar nada.
 fn list_entries(target: &str, extra: &[&str], cancel: &DownloadCancel) -> Result<Value> {
     let mut cmd = ytdlp_command()?;

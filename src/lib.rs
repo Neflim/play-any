@@ -25,7 +25,8 @@ use crate::config::{
 };
 use crate::discord_rpc::DiscordRpc;
 use crate::downloader::{
-    CanvasSong, DownloadCancel, download_canvas, inspect_playlist, run_quick_download,
+    CanvasSong, DownloadCancel, download_canvas, inspect_playlist, is_rate_limited,
+    run_quick_download,
 };
 use crate::library::metadata::find_cached_cover;
 use crate::library::{FolderWatcher, LibraryStore};
@@ -1192,8 +1193,9 @@ async fn download_playlist(
     .map_err(|e| format!("Error interno descargando: {e}"))
 }
 
-/// Canciones que se bajan a la vez. Con más, YouTube empieza a rechazar descargas.
-const PARALLEL_DOWNLOADS: usize = 3;
+/// Canciones que se bajan a la vez. YouTube limita los pedidos por hora, no cuántos van juntos;
+/// si igual frena las descargas, la playlist se corta sola (ver `is_rate_limited`).
+const PARALLEL_DOWNLOADS: usize = 5;
 
 /// Junta el avance de las canciones que se están bajando en un solo aviso.
 struct ProgressBoard {
@@ -1246,9 +1248,12 @@ where
     F: Fn(DownloadProgressEvent),
 {
     let cancel = &st.download_cancel;
-    let failure = |error: anyhow::Error| PlaylistFailure {
-        title: entry.title.clone(),
-        error: format!("{error:#}"),
+    let failure = |error: anyhow::Error| {
+        let error = format!("{error:#}");
+        if is_rate_limited(&error) {
+            summary.lock().rate_limited = true;
+        }
+        PlaylistFailure { title: entry.title.clone(), error }
     };
     let cfg = st.config.lock().clone();
 
@@ -1282,7 +1287,9 @@ where
             }
             Err(e) => {
                 if !cancel.is_cancelled() {
-                    summary.lock().failed.push(failure(e));
+                    // Aparte: `failure` también usa `summary`
+                    let failed = failure(e);
+                    summary.lock().failed.push(failed);
                 }
                 return None;
             }
@@ -1296,7 +1303,10 @@ where
         }
         _ if cancel.is_cancelled() || !request.auto_canvas => {}
         Ok(None) => summary.lock().without_video += 1,
-        Err(e) => summary.lock().canvas_failed.push(failure(e)),
+        Err(e) => {
+            let failed = failure(e);
+            summary.lock().canvas_failed.push(failed);
+        }
     }
     st.emit_library();
     Some(track_id)
@@ -1325,7 +1335,7 @@ where
     std::thread::scope(|scope| {
         for _ in 0..PARALLEL_DOWNLOADS.min(total) {
             scope.spawn(|| {
-                while !cancel.is_cancelled() {
+                while !cancel.is_cancelled() && !summary.lock().rate_limited {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(entry) = request.entries.get(i) else {
                         break;
@@ -1343,6 +1353,7 @@ where
     let mut summary = summary.into_inner();
     let track_ids: Vec<String> = slots.into_inner().into_iter().flatten().collect();
     summary.cancelled = cancel.is_cancelled();
+    summary.pending = total - board.into_inner().done;
 
     // Si ya hay una playlist con ese nombre (por ejemplo, se cortó y se vuelve a bajar), la completa
     if request.create_playlist && !track_ids.is_empty() {

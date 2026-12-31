@@ -7,8 +7,8 @@ use play_any_lib::config::{
     AppConfig, find_ffmpeg_binary, is_valid_ui_layout, is_valid_ui_palette, migrate_legacy_theme,
 };
 use play_any_lib::downloader::{
-    CanvasSong, DownloadCancel, VideoCandidate, inspect_playlist, parse_playlist, parse_search,
-    pick_music_video, run_quick_download,
+    CanvasSong, DownloadCancel, VideoCandidate, inspect_playlist, is_rate_limited, parse_playlist,
+    parse_search, pick_music_video, run_quick_download,
 };
 use play_any_lib::library::metadata::{is_audio_only_upload, read_track_metadata};
 use play_any_lib::models::{CanvasTrimRequest, QuickDownloadRequest};
@@ -307,6 +307,26 @@ fn finds_the_official_video_of_audio_only_songs() {
         { "id": "UCxxxxxxxxxxxxxxxxxxxxxx", "title": "Un canal" }
     ]});
     assert_eq!(parse_search(&json), [v("rMqayQ-U74s", "T", "U", 227.0)]);
+}
+
+#[test]
+fn recognizes_when_youtube_is_limiting_downloads() {
+    for error in [
+        "ERROR: [youtube] x: Video unavailable. This content isn’t available, try again later.",
+        "yt-dlp falló: ERROR: unable to download: HTTP Error 429: Too Many Requests",
+        "ERROR: [youtube] x: Sign in to confirm you’re not a bot.",
+    ] {
+        assert!(is_rate_limited(error), "{error}");
+    }
+    // Fallas de una sola canción: el resto de la playlist sigue
+    for error in [
+        "ERROR: [youtube] x: Video unavailable",
+        "ERROR: [youtube] x: Sign in to confirm your age.",
+        "ERROR: [youtube] x: Private video",
+        "ERROR: unable to download: HTTP Error 403: Forbidden",
+    ] {
+        assert!(!is_rate_limited(error), "{error}");
+    }
 }
 
 /// Descarga real contra un servidor local. Uso:

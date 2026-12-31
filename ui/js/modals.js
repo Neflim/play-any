@@ -475,8 +475,9 @@ function playlistResultHtml(r) {
   if (r.without_video) parts.push(`${r.without_video} sin videoclip`);
   return `
     <div class="dl-note">
-      <div style="font-size:14px;font-weight:700;color:var(--text-primary);">${r.cancelled ? "Descarga cancelada" : "Listo"}: ${escapeHtml(r.title)}</div>
+      <div style="font-size:14px;font-weight:700;color:var(--text-primary);">${r.cancelled ? "Descarga cancelada" : r.rate_limited ? "YouTube frenó las descargas" : "Listo"}: ${escapeHtml(r.title)}</div>
       <div>${parts.join(" · ")}</div>
+      ${r.rate_limited ? `<div style="margin-top:8px;">Se cortó para no insistir${r.pending ? ` y ${plural(r.pending, "quedó sin intentar", "quedaron sin intentar")}` : ""}. Esperá una hora y bajá la misma playlist: sigue con las que faltan.</div>` : ""}
       ${failureList("No se pudieron bajar", r.failed)}
       ${failureList("Sin Canvas porque falló el video:", r.canvas_failed || [])}
     </div>`;

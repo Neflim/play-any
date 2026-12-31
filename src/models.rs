@@ -216,6 +216,10 @@ pub struct PlaylistDownloadSummary {
     /// Canciones que quedaron bien, pero cuyo video no se pudo bajar.
     pub canvas_failed: Vec<PlaylistFailure>,
     pub cancelled: bool,
+    /// YouTube frenó las descargas y se cortó para no insistir.
+    pub rate_limited: bool,
+    /// Canciones que no se llegaron a intentar.
+    pub pending: usize,
     pub playlist_created: bool,
 }
 
